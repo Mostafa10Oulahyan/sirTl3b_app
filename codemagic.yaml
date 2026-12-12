@@ -14,6 +14,14 @@ workflows:
       - name: Check Flutter
         script: flutter doctor -v
 
+      - name: Prepare env assets
+        script: |
+          [ -f .env ] || cp .env.example .env
+          for f in env/*.env.example; do
+            target="${f%.example}"
+            [ -f "$target" ] || cp "$f" "$target"
+          done
+
       - name: Get Flutter dependencies
         script: flutter pub get
 
