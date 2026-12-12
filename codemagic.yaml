@@ -1,7 +1,7 @@
 
 workflows:
-  ios-unsigned:
-    name: Flutter iOS - Unsigned Build
+  ios-simulator:
+    name: Flutter iOS Simulator Build
     max_build_duration: 120
     instance_type: mac_mini_m2
 
@@ -11,16 +11,15 @@ workflows:
       cocoapods: default
 
     scripts:
-      - name: Get Flutter packages
+      - name: Check Flutter
+        script: flutter doctor -v
+
+      - name: Get Flutter dependencies
         script: flutter pub get
 
-      - name: Install CocoaPods
-        script: |
-          find . -name "Podfile" -execdir pod install \;
-
-      - name: Build iOS without code signing
-        script: flutter build ios --debug --no-codesign
+      - name: Build iOS Simulator
+        script: flutter build ios --simulator --debug
 
     artifacts:
-      - build/ios/iphoneos/**/*.app
+      - build/ios/iphonesimulator/**/*.app
       - /tmp/xcodebuild_logs/*.log
