@@ -1,0 +1,1465 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:provider/provider.dart';
+import '../core/env/env.dart';
+import '../core/theme/tokens.dart';
+import '../core/utils/format.dart';
+import '../data/models.dart';
+import '../data/seed.dart';
+import '../state/app_store.dart';
+import 'ui_base.dart';
+import 'ui_cards.dart';
+import 'ui_charts.dart';
+import 'ui_inputs.dart';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1. Deterministic Opaque QR Matrix + Player Arrival Pass Card
+// ─────────────────────────────────────────────────────────────────────────────
+
+class OpaqueQrCodeView extends StatelessWidget {
+  const OpaqueQrCodeView({
+    super.key,
+    required this.token,
+    this.size = 164,
+    this.dimmed = false,
+  });
+
+  final String token;
+  final double size;
+  final bool dimmed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Opacity(
+      opacity: dimmed ? 0.35 : 1,
+      child: Container(
+        width: size,
+        height: size,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: [
+            BoxShadow(
+              color: AppColors.lime.withValues(alpha: 0.14),
+              blurRadius: 20,
+              spreadRadius: 1,
+            ),
+          ],
+        ),
+        child: CustomPaint(
+          painter: _QrMatrixPainter(token),
+        ),
+      ),
+    );
+  }
+}
+
+class _QrMatrixPainter extends CustomPainter {
+  _QrMatrixPainter(this.token);
+  final String token;
+
+  static const int _grid = 21;
+
+  bool _isFinder(int r, int c, int or, int oc) {
+    final dr = r - or;
+    final dc = c - oc;
+    if (dr < 0 || dr >= 7 || dc < 0 || dc >= 7) return false;
+    if (dr == 0 || dr == 6 || dc == 0 || dc == 6) return true;
+    if (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4) return true;
+    return false;
+  }
+
+  bool _inFinderZone(int r, int c) {
+    if (r < 8 && c < 8) return true;
+    if (r < 8 && c >= _grid - 8) return true;
+    if (r >= _grid - 8 && c < 8) return true;
+    return false;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cell = size.width / _grid;
+    final dark = Paint()
+      ..color = AppColors.ink
+      ..style = PaintingStyle.fill;
+
+    final bytes = token.codeUnits;
+    var seed = 2166136261;
+    for (final b in bytes) {
+      seed = ((seed ^ b) * 16777619) & 0x7FFFFFFF;
+    }
+
+    for (var r = 0; r < _grid; r++) {
+      for (var c = 0; c < _grid; c++) {
+        var on = false;
+        if (_inFinderZone(r, c)) {
+          on = _isFinder(r, c, 0, 0) ||
+              _isFinder(r, c, 0, _grid - 7) ||
+              _isFinder(r, c, _grid - 7, 0);
+        } else if (r == 6 || c == 6) {
+          on = (r + c).isEven;
+        } else {
+          final idx = r * _grid + c;
+          final b = bytes.isEmpty ? 0 : bytes[idx % bytes.length];
+          final mix = ((seed >> (idx % 17)) ^ (b * 37 + r * 13 + c * 29)) & 0xFF;
+          on = (mix & 1) == 1 || (mix % 5 == 0);
+        }
+
+        if (on) {
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              Rect.fromLTWH(
+                c * cell + 0.3,
+                r * cell + 0.3,
+                cell - 0.6,
+                cell - 0.6,
+              ),
+              Radius.circular(cell * 0.22),
+            ),
+            dark,
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _QrMatrixPainter oldDelegate) =>
+      oldDelegate.token != token;
+}
+
+class BookingPassCard extends StatefulWidget {
+  const BookingPassCard({
+    super.key,
+    required this.booking,
+    this.compact = false,
+  });
+
+  final Booking booking;
+  final bool compact;
+
+  @override
+  State<BookingPassCard> createState() => _BookingPassCardState();
+}
+
+class _BookingPassCardState extends State<BookingPassCard> {
+  bool _showPin = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<AppStore>();
+    final pass = s.passForBooking(widget.booking.id);
+    if (pass == null) return const SizedBox.shrink();
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final locked = pass.isLocked(now);
+    final maskedPin = List.filled(pass.pin.length, '•').join(' ');
+    final visiblePin = pass.pin.split('').join(' ');
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF132419), AppColors.surface],
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: locked
+              ? AppColors.bad.withValues(alpha: 0.4)
+              : AppColors.lime.withValues(alpha: 0.28),
+        ),
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: AppColors.lime.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                alignment: Alignment.center,
+                child: const Icon(
+                  LucideIcons.qrCode,
+                  size: 18,
+                  color: AppColors.lime,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Arrival QR & PIN Pass',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.fg,
+                      ),
+                    ),
+                    Text(
+                      'Opens ${Env.checkinOpenMinutesBefore}m before kick-off · single-use',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              StatusBadge(status: locked ? 'locked' : 'qr-verified'),
+            ],
+          ),
+          const SizedBox(height: 18),
+          OpaqueQrCodeView(
+            token: pass.qrToken,
+            size: widget.compact ? 148 : 168,
+            dimmed: locked,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Show this QR at reception and read your ${pass.pin.length}-digit PIN',
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 12, color: AppColors.muted),
+          ),
+          if (locked) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppColors.bad.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppColors.bad.withValues(alpha: 0.3)),
+              ),
+              child: const Row(
+                children: [
+                  Icon(LucideIcons.lock, size: 15, color: AppColors.bad),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Locked for 10 min after 5 wrong PIN entries. Staff can verify your ID manually.',
+                      style: TextStyle(fontSize: 12, color: AppColors.bad),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppColors.ink,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.line),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  LucideIcons.keyRound,
+                  size: 16,
+                  color: AppColors.lime,
+                ),
+                const SizedBox(width: 10),
+                const Text(
+                  'CHECK-IN PIN',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.1,
+                    color: AppColors.muted,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  _showPin ? visiblePin : maskedPin,
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 2,
+                    color: AppColors.lime,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                GestureDetector(
+                  onTap: () => setState(() => _showPin = !_showPin),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.07),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _showPin ? LucideIcons.eyeOff : LucideIcons.eye,
+                          size: 13,
+                          color: AppColors.fg,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          _showPin ? 'Hide' : 'Reveal',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.fg,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: PgButton(
+                  size: PgButtonSize.sm,
+                  variant: PgButtonVariant.secondary,
+                  icon: LucideIcons.copy,
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: pass.qrToken));
+                    s.toast('Opaque QR token copied for scanner test', ToastTone.info);
+                  },
+                  child: const Text('Copy token'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: PgButton(
+                  size: PgButtonSize.sm,
+                  variant: PgButtonVariant.outline,
+                  icon: LucideIcons.refreshCw,
+                  onPressed: locked
+                      ? null
+                      : () {
+                          s.rotateBookingPass(
+                            widget.booking.id,
+                            actor: Role.player,
+                            reason: 'player_rotated',
+                          );
+                        },
+                  child: Text(
+                    pass.rotationCount > 0
+                        ? 'Rotate (${5 - pass.rotationCount} left)'
+                        : 'Rotate pass',
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2. Staff / Owner QR + PIN Scanner & Verification Sheet
+// ─────────────────────────────────────────────────────────────────────────────
+
+Future<void> showQrPinScannerSheet({
+  required BuildContext context,
+  required Role actor,
+  String? preselectedBookingId,
+  ValueChanged<String>? onVerifiedBooking,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: AppColors.raised,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (sheetCtx) => Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(sheetCtx).viewInsets.bottom,
+      ),
+      child: _QrPinScannerSheetBody(
+        actor: actor,
+        preselectedBookingId: preselectedBookingId,
+        onVerifiedBooking: onVerifiedBooking,
+      ),
+    ),
+  );
+}
+
+class _QrPinScannerSheetBody extends StatefulWidget {
+  const _QrPinScannerSheetBody({
+    required this.actor,
+    this.preselectedBookingId,
+    this.onVerifiedBooking,
+  });
+
+  final Role actor;
+  final String? preselectedBookingId;
+  final ValueChanged<String>? onVerifiedBooking;
+
+  @override
+  State<_QrPinScannerSheetBody> createState() => _QrPinScannerSheetBodyState();
+}
+
+class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
+  String _qrToken = '';
+  String _pin = '';
+  QrPinVerifyOutcome? _outcome;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.preselectedBookingId != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final pass =
+            context.read<AppStore>().passForBooking(widget.preselectedBookingId!);
+        if (pass != null) {
+          setState(() => _qrToken = pass.qrToken);
+        }
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<AppStore>();
+    final venuePasses = s.activePassesForScanner(currentVenueOnly: true);
+    final allPasses = s.activePassesForScanner(currentVenueOnly: false);
+    final crossTenantPass = allPasses
+        .where((p) => p.tenantId != s.activeTenantId)
+        .firstOrNull;
+
+    Booking? previewBooking;
+    Pitch? previewPitch;
+    BookingVerificationPass? matchedVenuePass;
+    for (final p in venuePasses) {
+      if (p.qrToken == _qrToken.trim()) {
+        matchedVenuePass = p;
+        previewBooking =
+            s.bookings.where((b) => b.id == p.bookingId).firstOrNull;
+        if (previewBooking != null) {
+          previewPitch = s.pitchById(previewBooking.pitchId);
+        }
+        break;
+      }
+    }
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: AppColors.lime.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  alignment: Alignment.center,
+                  child: const Icon(
+                    LucideIcons.scanLine,
+                    size: 20,
+                    color: AppColors.lime,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Scan Arrival QR + PIN',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.fg,
+                        ),
+                      ),
+                      Text(
+                        'Workspace · ${s.activeTenant.name}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(LucideIcons.x, size: 18, color: AppColors.muted),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            // Simulated Camera Viewfinder
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: AppColors.ink,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: matchedVenuePass != null
+                      ? AppColors.lime.withValues(alpha: 0.45)
+                      : AppColors.line,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        matchedVenuePass != null
+                            ? LucideIcons.circleCheck
+                            : LucideIcons.camera,
+                        size: 16,
+                        color: matchedVenuePass != null
+                            ? AppColors.lime
+                            : AppColors.muted,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          matchedVenuePass != null
+                              ? 'QR token captured · enter player’s 4-digit PIN'
+                              : 'Point camera at player QR or tap a live booking below to simulate scan',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: matchedVenuePass != null
+                                ? AppColors.lime
+                                : AppColors.muted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (venuePasses.isNotEmpty || crossTenantPass != null) ...[
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final vp in venuePasses)
+                          () {
+                            final b = s.bookings
+                                .firstWhere((x) => x.id == vp.bookingId);
+                            final selected = _qrToken.trim() == vp.qrToken;
+                            return PgChip(
+                              active: selected,
+                              onTap: () => setState(() {
+                                _qrToken = vp.qrToken;
+                                _outcome = null;
+                              }),
+                              child: Text(
+                                '${b.customer.name} · ${b.time} (PIN ${vp.pin})',
+                              ),
+                            );
+                          }(),
+                        if (crossTenantPass != null)
+                          PgChip(
+                            active: _qrToken.trim() == crossTenantPass.qrToken,
+                            onTap: () => setState(() {
+                              _qrToken = crossTenantPass.qrToken;
+                              _pin = crossTenantPass.pin;
+                              _outcome = null;
+                            }),
+                            child: const Text('Test other-venue QR'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Field(
+              label: 'Opaque QR token',
+              icon: LucideIcons.qrCode,
+              placeholder: 'pgqr_...',
+              value: _qrToken,
+              onChanged: (v) => setState(() {
+                _qrToken = v;
+                _outcome = null;
+              }),
+            ),
+            if (previewBooking != null && previewPitch != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.line),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Avatar(name: previewBooking.customer.name, size: 38),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                previewBooking.customer.name,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.fg,
+                                ),
+                              ),
+                              Text(
+                                '${previewPitch.name} · ${relDay(previewBooking.date)} ${previewBooking.time}–${endTime(previewBooking.time, previewBooking.duration)}',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        StatusBadge(status: previewBooking.status.key),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.warn.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(
+                            LucideIcons.userCheck,
+                            size: 14,
+                            color: AppColors.warn,
+                          ),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Confirm the arriving person matches the booking holder above.',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: AppColors.warn,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Field(
+              label: 'Player 4-digit check-in PIN',
+              icon: LucideIcons.keyRound,
+              placeholder: 'Enter 4-digit PIN spoken by player',
+              keyboardType: TextInputType.number,
+              value: _pin,
+              onChanged: (v) => setState(() {
+                _pin = v;
+                _outcome = null;
+              }),
+            ),
+            if (_outcome != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: (_outcome!.isVerified ? AppColors.ok : AppColors.bad)
+                      .withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: (_outcome!.isVerified ? AppColors.ok : AppColors.bad)
+                        .withValues(alpha: 0.3),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      _outcome!.isVerified
+                          ? LucideIcons.circleCheck
+                          : LucideIcons.shieldAlert,
+                      size: 18,
+                      color:
+                          _outcome!.isVerified ? AppColors.ok : AppColors.bad,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _outcome!.message,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: _outcome!.isVerified
+                              ? AppColors.ok
+                              : AppColors.bad,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 16),
+            PgButton(
+              full: true,
+              size: PgButtonSize.lg,
+              icon: LucideIcons.shieldCheck,
+              onPressed: (_qrToken.trim().isEmpty || _pin.trim().length < 4)
+                  ? null
+                  : () {
+                      final res = s.verifyBookingQrPin(
+                        qrToken: _qrToken,
+                        pin: _pin,
+                        actor: widget.actor,
+                      );
+                      setState(() => _outcome = res);
+                      if (res.isVerified && res.booking != null) {
+                        final bid = res.booking!.id;
+                        Navigator.of(context).pop();
+                        widget.onVerifiedBooking?.call(bid);
+                      }
+                    },
+              child: const Text('Verify QR + PIN & check in'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. Fair Player Reliability Card (Section 5.5)
+// ─────────────────────────────────────────────────────────────────────────────
+
+class PlayerReliabilityCard extends StatelessWidget {
+  const PlayerReliabilityCard({
+    super.key,
+    required this.reliability,
+    this.compact = false,
+  });
+
+  final PlayerReliability reliability;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final rate = reliability.attendanceRate;
+    final pctText = rate != null ? '${rate.round()}%' : '—';
+    final minReq = Env.reliabilityMinSample;
+
+    return PgCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: AppColors.lime.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                alignment: Alignment.center,
+                child: const Icon(
+                  LucideIcons.shieldCheck,
+                  size: 19,
+                  color: AppColors.lime,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Attendance reliability',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.fg,
+                      ),
+                    ),
+                    Text(
+                      reliability.hasMinimumSample
+                          ? '${reliability.tierLabel} · ${reliability.eligibleSampleSize} verified matches'
+                          : 'Building sample (${reliability.eligibleSampleSize}/$minReq verified matches)',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Text(
+                pctText,
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.lime,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          PgProgress(value: rate ?? 100, height: 7),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              _relCell('Completed', '${reliability.completedGames}', AppColors.ok),
+              const SizedBox(width: 8),
+              _relCell(
+                'No-shows',
+                '${reliability.eligibleNoShows}',
+                reliability.eligibleNoShows > 0 ? AppColors.warn : AppColors.fg,
+              ),
+              const SizedBox(width: 8),
+              _relCell(
+                'Disputed/Excused',
+                '${reliability.openDisputedNoShows + reliability.excusedNoShows}',
+                const Color(0xFF7DD3FC),
+              ),
+            ],
+          ),
+          if (!compact) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Pending, declined, and venue-cancelled bookings never reduce your score. '
+              'Open or accepted no-show disputes are excluded automatically.',
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.45,
+                color: AppColors.fg.withValues(alpha: 0.6),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _relCell(String label, String val, Color color) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.04),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(
+          children: [
+            Text(
+              val,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: color,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 10.5, color: AppColors.muted),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 4. Attendance No-Show Dispute Widgets (Player + Owner/Staff/Admin)
+// ─────────────────────────────────────────────────────────────────────────────
+
+Future<void> showOpenDisputeSheet({
+  required BuildContext context,
+  required Booking booking,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: AppColors.raised,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (sheetCtx) => Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(sheetCtx).viewInsets.bottom,
+      ),
+      child: _OpenDisputeSheetBody(booking: booking),
+    ),
+  );
+}
+
+class _OpenDisputeSheetBody extends StatefulWidget {
+  const _OpenDisputeSheetBody({required this.booking});
+  final Booking booking;
+
+  @override
+  State<_OpenDisputeSheetBody> createState() => _OpenDisputeSheetBodyState();
+}
+
+class _OpenDisputeSheetBodyState extends State<_OpenDisputeSheetBody> {
+  String _reason = '';
+
+  static const List<String> _presets = [
+    'Arrived on time — reception desk was unattended',
+    'Played the match — QR scanner was offline',
+    'Venue gate or pitch was closed on arrival',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.read<AppStore>();
+    final p = s.pitchById(widget.booking.pitchId);
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Dispute no-show record',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                color: AppColors.fg,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${p.name} · ${fmtDate(widget.booking.date)} at ${widget.booking.time}. '
+              'While your dispute is open, this booking is excluded from your reliability score.',
+              style: const TextStyle(
+                fontSize: 13,
+                height: 1.45,
+                color: AppColors.muted,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final preset in _presets)
+                  PgChip(
+                    active: _reason == preset,
+                    onTap: () => setState(() => _reason = preset),
+                    child: Text(preset),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Field(
+              label: 'What happened?',
+              placeholder: 'Share arrival time or staff member you spoke with...',
+              value: _reason,
+              onChanged: (v) => setState(() => _reason = v),
+            ),
+            const SizedBox(height: 16),
+            PgButton(
+              full: true,
+              size: PgButtonSize.lg,
+              icon: LucideIcons.send,
+              onPressed: _reason.trim().length < 5
+                  ? null
+                  : () {
+                      final created = s.openAttendanceDispute(
+                        bookingId: widget.booking.id,
+                        reason: _reason,
+                      );
+                      if (created != null) {
+                        Navigator.of(context).pop();
+                      }
+                    },
+              child: const Text('Submit attendance dispute'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class PlayerBookingDisputeBanner extends StatelessWidget {
+  const PlayerBookingDisputeBanner({
+    super.key,
+    required this.booking,
+  });
+
+  final Booking booking;
+
+  @override
+  Widget build(BuildContext context) {
+    if (booking.status != BookingStatus.noShow) return const SizedBox.shrink();
+    final s = context.watch<AppStore>();
+    final dispute = s.disputeForBooking(booking.id);
+
+    if (dispute == null) {
+      return PgCard(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(LucideIcons.shieldQuestionMark, size: 18, color: AppColors.warn),
+                SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Were you at the venue?',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.fg,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Attendance was not recorded under venue policy. You can open a dispute within ${Env.disputeWindowDays} days — it will be paused from your reliability score during review.',
+              style: const TextStyle(
+                fontSize: 13,
+                height: 1.45,
+                color: AppColors.muted,
+              ),
+            ),
+            const SizedBox(height: 12),
+            PgButton(
+              size: PgButtonSize.sm,
+              variant: PgButtonVariant.outline,
+              icon: LucideIcons.flag,
+              onPressed: () =>
+                  showOpenDisputeSheet(context: context, booking: booking),
+              child: const Text('Open no-show dispute'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final statusNote = switch (dispute.status) {
+      DisputeStatus.open =>
+        'Under venue review · excluded from your reliability score while open.',
+      DisputeStatus.accepted =>
+        'Accepted · this no-show has been excused from your reliability score.',
+      DisputeStatus.rejected =>
+        'Reviewed and declined by ${dispute.reviewedBy ?? 'venue'}.',
+    };
+
+    return PgCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                'Dispute · ${dispute.code}',
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.fg,
+                ),
+              ),
+              const Spacer(),
+              StatusBadge(status: dispute.status.badgeKey),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '“${dispute.reason}”',
+            style: const TextStyle(fontSize: 13, color: AppColors.fg),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            statusNote,
+            style: const TextStyle(fontSize: 12, color: AppColors.muted),
+          ),
+          if (dispute.resolutionNote != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.04),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                'Note: ${dispute.resolutionNote}',
+                style: const TextStyle(fontSize: 12, color: AppColors.muted),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class DisputeReviewCard extends StatelessWidget {
+  const DisputeReviewCard({
+    super.key,
+    required this.dispute,
+    required this.actor,
+    this.canResolve = true,
+    this.onOpenBooking,
+  });
+
+  final AttendanceDispute dispute;
+  final Role actor;
+  final bool canResolve;
+  final ValueChanged<String>? onOpenBooking;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<AppStore>();
+    final b = s.bookings.where((x) => x.id == dispute.bookingId).firstOrNull;
+    final p = b != null ? s.maybePitchById(b.pitchId) : null;
+    final tenantName = s.tenants
+        .where((t) => t.id == dispute.tenantId)
+        .firstOrNull
+        ?.name;
+
+    return PgCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                dispute.code,
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                  color: AppColors.lime,
+                ),
+              ),
+              if (tenantName != null && actor == Role.admin) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '· $tenantName',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                  ),
+                ),
+              ] else
+                const Spacer(),
+              StatusBadge(status: dispute.status.badgeKey),
+            ],
+          ),
+          const SizedBox(height: 10),
+          InkWell(
+            onTap: (b != null && onOpenBooking != null)
+                ? () => onOpenBooking!(b.id)
+                : null,
+            child: Row(
+              children: [
+                Avatar(name: dispute.playerName, size: 38),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        dispute.playerName,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.fg,
+                        ),
+                      ),
+                      if (b != null && p != null)
+                        Text(
+                          '${p.name} · ${relDay(b.date)} ${b.time} · ${fmtDH(b.price)}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Text(
+                  timeAgo(dispute.createdAt),
+                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppColors.ink,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              dispute.reason,
+              style: const TextStyle(
+                fontSize: 13,
+                height: 1.45,
+                color: AppColors.fg,
+              ),
+            ),
+          ),
+          if (dispute.resolutionNote != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Resolution (${dispute.reviewedBy ?? 'Reviewer'}): ${dispute.resolutionNote}',
+              style: const TextStyle(fontSize: 12, color: AppColors.muted),
+            ),
+          ],
+          if (dispute.status == DisputeStatus.open && canResolve) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: PgButton(
+                    full: true,
+                    size: PgButtonSize.sm,
+                    variant: PgButtonVariant.secondary,
+                    icon: LucideIcons.x,
+                    onPressed: () => _confirmResolve(
+                      context,
+                      s,
+                      DisputeStatus.rejected,
+                    ),
+                    child: const Text('Decline'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: PgButton(
+                    full: true,
+                    size: PgButtonSize.sm,
+                    icon: LucideIcons.circleCheck,
+                    onPressed: () => _confirmResolve(
+                      context,
+                      s,
+                      DisputeStatus.accepted,
+                    ),
+                    child: const Text('Accept & excuse'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  void _confirmResolve(
+    BuildContext context,
+    AppStore s,
+    DisputeStatus decision,
+  ) {
+    var note = decision == DisputeStatus.accepted
+        ? 'Verified with shift staff — no-show excused.'
+        : 'No arrival recorded within grace window.';
+    showPgDialog(
+      context: context,
+      title: decision == DisputeStatus.accepted
+          ? 'Accept attendance dispute?'
+          : 'Decline attendance dispute?',
+      body: decision == DisputeStatus.accepted
+          ? '${dispute.playerName} will be notified and this no-show will be removed from their reliability calculation.'
+          : '${dispute.playerName} will be notified and the no-show record will remain.',
+      confirmLabel:
+          decision == DisputeStatus.accepted ? 'Accept dispute' : 'Decline',
+      tone: decision == DisputeStatus.accepted
+          ? PgButtonVariant.primary
+          : PgButtonVariant.danger,
+      content: StatefulBuilder(
+        builder: (_, setSt) => Field(
+          label: 'Resolution note',
+          value: note,
+          onChanged: (v) {
+            note = v;
+            setSt(() {});
+          },
+        ),
+      ),
+      onConfirm: () => s.resolveAttendanceDispute(
+        disputeId: dispute.id,
+        decision: decision,
+        note: note,
+        actor: actor,
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 5. Multi-Tenant Workspace Switcher Sheet
+// ─────────────────────────────────────────────────────────────────────────────
+
+Future<void> showWorkspaceSwitcherSheet(BuildContext context) {
+  return showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: AppColors.raised,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (sheetCtx) {
+      final s = sheetCtx.watch<AppStore>();
+      final workspaces = s.ownerWorkspaces;
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Switch venue workspace',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.fg,
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Tenant-isolated schedules, QR verification, pitches, and disputes.',
+                style: TextStyle(fontSize: 13, color: AppColors.muted),
+              ),
+              const SizedBox(height: 16),
+              for (int i = 0; i < workspaces.length; i++) ...[
+                () {
+                  final w = workspaces[i];
+                  final active = w.id == s.activeTenantId;
+                  final pitchCount =
+                      s.pitches.where((p) => p.tenantId == w.id).length;
+                  return PgCard(
+                    onTap: () {
+                      s.switchWorkspace(w.id);
+                      Navigator.of(sheetCtx).pop();
+                    },
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      children: [
+                        Avatar(
+                          name: w.name,
+                          size: 42,
+                          tone: active ? AvatarTone.lime : AvatarTone.forest,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                w.name,
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.fg,
+                                ),
+                              ),
+                              Text(
+                                '${w.city} · ${planById(w.plan).name} plan · $pitchCount pitch${pitchCount == 1 ? '' : 'es'}',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (active)
+                          const Icon(
+                            LucideIcons.circleCheck,
+                            size: 20,
+                            color: AppColors.lime,
+                          ),
+                      ],
+                    ),
+                  );
+                }(),
+                if (i < workspaces.length - 1) const SizedBox(height: 10),
+              ],
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}

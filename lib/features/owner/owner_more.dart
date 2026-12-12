@@ -1,0 +1,2792 @@
+import 'dart:math';
+import 'dart:ui';
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:provider/provider.dart';
+import '../../core/theme/tokens.dart';
+import '../../core/utils/format.dart';
+import '../../data/models.dart';
+import '../../data/seed.dart';
+import '../../state/app_store.dart';
+import '../../state/nav_stack.dart';
+import '../../widgets/ui.dart';
+import '../player/player_booking_flow.dart';
+import '../player/player_profile.dart';
+import '../venue/venue_widgets.dart';
+import 'owner_dashboard.dart';
+import 'owner_onboarding.dart';
+
+class MoreTab extends StatelessWidget {
+  const MoreTab({super.key, required this.nav});
+  final NavStack nav;
+
+  @override
+  Widget build(BuildContext context) {
+    final v = useVenue(context);
+    final s = v.store;
+    final pl = planById(s.plan.id);
+    final uniquePlayers =
+        v.venueBookings.map((b) => b.customer.name).toSet().length;
+    const reviewsToReply = 2;
+
+    return Screen(
+      children: [
+        OwnerHeader(nav: nav),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          child: GestureDetector(
+            onTap: () => nav.push('subscription'),
+            child: Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [AppColors.forest, Color(0xFF132219)],
+                ),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: AppColors.lime.withValues(alpha: 0.2),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: AppColors.lime,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    alignment: Alignment.center,
+                    child: const Icon(
+                      LucideIcons.crown,
+                      size: 20,
+                      color: AppColors.ink,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Current plan',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppColors.fg.withValues(alpha: 0.7),
+                          ),
+                        ),
+                        Text(
+                          '${pl.name} · ${pl.monthly} DH/mo',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 15,
+                            color: AppColors.fg,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Text(
+                    'Manage',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.lime,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: QuickAction(
+                  icon: LucideIcons.userPlus,
+                  label: 'Walk-in',
+                  onTap: () => nav.push('walkin'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: QuickAction(
+                  icon: LucideIcons.users,
+                  label: 'Customers',
+                  onTap: () => nav.push('customers'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: QuickAction(
+                  icon: LucideIcons.shieldCheck,
+                  label: 'Staff',
+                  onTap: () => nav.push('staff'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: QuickAction(
+                  icon: LucideIcons.trendingUp,
+                  label: 'Analytics',
+                  onTap: () => nav.push('analytics'),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Section(
+          title: 'Business',
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: PgCard(
+              clip: true,
+              child: Column(
+                children: [
+                  ListRow(
+                    icon: LucideIcons.percent,
+                    title: 'Pricing',
+                    subtitle: 'Weekday, weekend, peak & discounts',
+                    onTap: () => nav.push('pricing'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.clock,
+                    title: 'Opening hours',
+                    subtitle: 'Weekly hours, closed days, blocked slots',
+                    onTap: () => nav.push('availability'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.star,
+                    title: 'Reviews',
+                    subtitle: '$reviewsToReply awaiting reply',
+                    onTap: () => nav.push('reviews'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.users,
+                    title: 'Customers',
+                    subtitle: '$uniquePlayers players',
+                    onTap: () => nav.push('customers'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.shieldCheck,
+                    title: 'Staff & roles',
+                    onTap: () => nav.push('staff'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.chartColumn,
+                    title: 'Revenue & analytics',
+                    onTap: () => nav.push('analytics'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.creditCard,
+                    title: 'Subscription & billing',
+                    isLast: true,
+                    onTap: () => nav.push('subscription'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Section(
+          title: 'Account',
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
+            child: PgCard(
+              clip: true,
+              child: Column(
+                children: [
+                  ListRow(
+                    icon: LucideIcons.bell,
+                    title: 'Notifications',
+                    onTap: () => nav.push('notifications'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.settings,
+                    title: 'Business settings',
+                    subtitle: s.business.address,
+                    onTap: () => nav.push('settings'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.building2,
+                    title: 'Switch venue workspace',
+                    subtitle: '${s.activeTenant.name} · ${s.activeTenant.city}',
+                    onTap: () => showWorkspaceSwitcherSheet(context),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.smartphone,
+                    title: 'Open Staff app',
+                    subtitle: 'See what your team sees',
+                    onTap: () => s.go(Role.staff, 'today'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.house,
+                    title: 'Switch to Player workspace',
+                    subtitle: 'Book a pitch as a player',
+                    isLast: true,
+                    onTap: () => s.go(Role.player, 'home'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class StaffManagementScreen extends StatelessWidget {
+  const StaffManagementScreen({super.key, required this.nav});
+  final NavStack nav;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<AppStore>();
+    final seats = planById(s.plan.id).staff;
+
+    return Screen(
+      animate: ScreenAnimation.pushIn,
+      children: [
+        TopBar(
+          title: const Text('Staff & roles'),
+          subtitle:
+              '${s.staff.length} of ${seats > 90 ? 'unlimited' : seats} seats used',
+          onBack: nav.pop,
+          right: PgButton(
+            size: PgButtonSize.sm,
+            icon: LucideIcons.userPlus,
+            onPressed: () => _openInvite(context, s),
+            child: const Text('Invite'),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+          child: Column(
+            children: [
+              PgProgress(value: (s.staff.length / min(seats, 10)) * 100),
+              const SizedBox(height: 12),
+              for (final m in s.staff) ...[
+                PgCard(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: () => _openEdit(context, s, m),
+                              child: Row(
+                                children: [
+                                  Avatar(name: m.name, size: 44),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          m.name,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w600,
+                                            color: AppColors.fg,
+                                          ),
+                                        ),
+                                        Text(
+                                          '${m.role.label} · ${m.phone}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            color: AppColors.muted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          Toggle(
+                            on: m.status == StaffStatus.active,
+                            label: 'Active',
+                            onChanged: (v) {
+                              s.saveStaff(m.copyWith(
+                                status: v
+                                    ? StaffStatus.active
+                                    : StaffStatus.inactive,
+                              ));
+                              s.toast(
+                                '${m.name.split(' ').first} ${v ? 'activated' : 'deactivated'}',
+                                ToastTone.info,
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                StatusBadge(status: m.status.name),
+                                for (final k in PermKey.values
+                                    .where((k) => m.permissions[k] == true)
+                                    .take(3))
+                                  Tag(
+                                    child: Text(
+                                      permLabels[k]!.split(' ').first,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          GestureDetector(
+                            onTap: () => _openEdit(context, s, m),
+                            child: const Text(
+                              'Permissions',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                color: AppColors.lime,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.line),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(LucideIcons.lock, size: 17, color: AppColors.lime),
+                    SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Staff never see your subscription or billing. Revenue is hidden unless you grant it.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _openEdit(BuildContext context, AppStore s, StaffMember initial) {
+    var edit = initial;
+    showPgSheet(
+      context: context,
+      title: initial.name,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (_, setSt) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Role',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: AppColors.fg,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final r in StaffRole.values)
+                  PgChip(
+                    active: edit.role == r,
+                    onTap: () => setSt(() => edit = edit.copyWith(role: r)),
+                    child: Text(r.label),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            const Text(
+              'Permissions',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: AppColors.fg,
+              ),
+            ),
+            const SizedBox(height: 4),
+            for (final k in PermKey.values)
+              Container(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                decoration: k != PermKey.values.last
+                    ? const BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(color: AppColors.line),
+                        ),
+                      )
+                    : null,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(
+                              text: permLabels[k]!,
+                              style: const TextStyle(
+                                fontSize: 14,
+                                color: AppColors.fg,
+                              ),
+                            ),
+                            if (k == PermKey.revenue || k == PermKey.settings)
+                              const TextSpan(
+                                text: '  Sensitive',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: AppColors.warn,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Toggle(
+                      on: edit.permissions[k] ?? false,
+                      onChanged: (v) => setSt(() {
+                        final next = Map<PermKey, bool>.from(edit.permissions)
+                          ..[k] = v;
+                        edit = edit.copyWith(permissions: next);
+                      }),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 12),
+            PgButton(
+              full: true,
+              onPressed: () {
+                s.saveStaff(edit);
+                Navigator.of(sheetCtx).pop();
+                s.toast('Permissions updated');
+              },
+              child: const Text('Save permissions'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openInvite(BuildContext context, AppStore s) {
+    var name = '';
+    var phone = '+212 6 ';
+    var role = StaffRole.receptionist;
+    showPgSheet(
+      context: context,
+      title: 'Invite team member',
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (_, setSt) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Field(
+              label: 'Full name',
+              icon: LucideIcons.user,
+              value: name,
+              onChanged: (v) => setSt(() => name = v),
+            ),
+            const SizedBox(height: 12),
+            Field(
+              label: 'Mobile',
+              icon: LucideIcons.phone,
+              value: phone,
+              onChanged: (v) => setSt(() => phone = v),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Role',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: AppColors.fg,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final r in StaffRole.values)
+                  PgChip(
+                    active: role == r,
+                    onTap: () => setSt(() => role = r),
+                    child: Text(r.label),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            PgButton(
+              full: true,
+              onPressed: name.trim().length < 3
+                  ? null
+                  : () {
+                      s.saveStaff(StaffMember(
+                        id: s.newId('s'),
+                        name: name.trim(),
+                        phone: phone,
+                        role: role,
+                        status: StaffStatus.invited,
+                        permissions: {
+                          PermKey.bookings: true,
+                          PermKey.requests: role == StaffRole.manager,
+                          PermKey.walkins: role != StaffRole.groundskeeper,
+                          PermKey.checkin: true,
+                          PermKey.revenue: false,
+                          PermKey.settings: false,
+                        },
+                      ));
+                      Navigator.of(sheetCtx).pop();
+                      s.toast('Invitation sent by SMS');
+                    },
+              child: const Text('Send invitation'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class PricingScreen extends StatefulWidget {
+  const PricingScreen({super.key, required this.nav});
+  final NavStack nav;
+
+  @override
+  State<PricingScreen> createState() => _PricingScreenState();
+}
+
+class _PricingScreenState extends State<PricingScreen> {
+  late String _pid;
+  late int _price;
+  late int _peakPrice;
+  late int _weekendPrice;
+  late int _peakFrom;
+  final List<({String name, String value, bool on})> _specials = [
+    (name: 'Ramadan nights · after 22:00', value: '−15%', on: true),
+    (name: 'Students · Tuesday afternoons', value: '150 DH', on: true),
+    (name: 'Early bird · before 12:00', value: '−20%', on: false),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    final v = useVenue(context, listen: false);
+    final src = v.livePitches.first;
+    _pid = src.id;
+    _price = src.price;
+    _peakPrice = src.peakPrice;
+    _weekendPrice = src.weekendPrice;
+    _peakFrom = src.peakFrom;
+  }
+
+  void _switchPitch(Pitch p) {
+    setState(() {
+      _pid = p.id;
+      _price = p.price;
+      _peakPrice = p.peakPrice;
+      _weekendPrice = p.weekendPrice;
+      _peakFrom = p.peakFrom;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final v = useVenue(context);
+    final s = v.store;
+
+    return Screen(
+      animate: ScreenAnimation.pushIn,
+      footer: Footer(
+        child: PgButton(
+          full: true,
+          size: PgButtonSize.lg,
+          onPressed: () {
+            s.updatePitch(
+              _pid,
+              (cur) => cur.copyWith(
+                price: _price,
+                peakPrice: _peakPrice,
+                weekendPrice: _weekendPrice,
+                peakFrom: _peakFrom,
+              ),
+            );
+            s.toast('Prices updated on marketplace');
+          },
+          child: const Text('Save pricing'),
+        ),
+      ),
+      children: [
+        TopBar(title: const Text('Pricing'), onBack: widget.nav.pop),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final p in v.livePitches)
+                    PgChip(
+                      active: p.id == _pid,
+                      onTap: () => _switchPitch(p),
+                      child: Text(p.name),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              const Text(
+                'Base prices per hour',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.fg,
+                ),
+              ),
+              const SizedBox(height: 8),
+              PgCard(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Column(
+                  children: [
+                    _rateRow(
+                      'Weekday off-peak',
+                      'Before peak hours',
+                      _price,
+                      (val) => setState(() => _price = val),
+                    ),
+                    _rateRow(
+                      'Weekday peak',
+                      'From $_peakFrom:00',
+                      _peakPrice,
+                      (val) => setState(() => _peakPrice = val),
+                    ),
+                    _rateRow(
+                      'Weekend',
+                      'Saturday & Sunday',
+                      _weekendPrice,
+                      (val) => setState(() => _weekendPrice = val),
+                      isLast: true,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
+              const Text(
+                'Peak hours start at',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.fg,
+                ),
+              ),
+              const SizedBox(height: 8),
+              GridView.count(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                crossAxisCount: 4,
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                childAspectRatio: 2.1,
+                children: [
+                  for (final h in const [17, 18, 19, 20])
+                    PgChip(
+                      active: _peakFrom == h,
+                      onTap: () => setState(() => _peakFrom = h),
+                      child: Text('$h:00'),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Special prices & discounts',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.fg,
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () => _openAddDiscount(context),
+                    child: const Row(
+                      children: [
+                        Icon(
+                          LucideIcons.plus,
+                          size: 15,
+                          color: AppColors.lime,
+                        ),
+                        SizedBox(width: 4),
+                        Text(
+                          'Add',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.lime,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              PgCard(
+                clip: true,
+                child: Column(
+                  children: [
+                    for (int i = 0; i < _specials.length; i++)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 14,
+                        ),
+                        decoration: i < _specials.length - 1
+                            ? const BoxDecoration(
+                                border: Border(
+                                  bottom: BorderSide(color: AppColors.line),
+                                ),
+                              )
+                            : null,
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: AppColors.forest,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              alignment: Alignment.center,
+                              child: const Icon(
+                                LucideIcons.percent,
+                                size: 17,
+                                color: AppColors.lime,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _specials[i].name,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      color: AppColors.fg,
+                                    ),
+                                  ),
+                                  Text(
+                                    _specials[i].value,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.lime,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Toggle(
+                              on: _specials[i].on,
+                              onChanged: (val) => setState(() {
+                                _specials[i] = (
+                                  name: _specials[i].name,
+                                  value: _specials[i].value,
+                                  on: val,
+                                );
+                              }),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
+              PgCard(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'PLAYER PREVIEW',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.8,
+                        color: AppColors.muted,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        _previewBox('14:00', '$_price DH'),
+                        const SizedBox(width: 8),
+                        _previewBox('$_peakFrom:00', '$_peakPrice DH'),
+                        const SizedBox(width: 8),
+                        _previewBox('Sat', '$_weekendPrice DH'),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _rateRow(
+    String title,
+    String sub,
+    int val,
+    ValueChanged<int> onChanged, {
+    bool isLast = false,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      decoration: isLast
+          ? null
+          : const BoxDecoration(
+              border: Border(bottom: BorderSide(color: AppColors.line)),
+            ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(fontSize: 14, color: AppColors.fg),
+                ),
+                Text(
+                  sub,
+                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                ),
+              ],
+            ),
+          ),
+          StepperControl(value: val, onChanged: onChanged),
+        ],
+      ),
+    );
+  }
+
+  Widget _previewBox(String time, String price) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.04),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          children: [
+            Text(
+              time,
+              style: const TextStyle(fontSize: 12, color: AppColors.muted),
+            ),
+            Text(
+              price,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: AppColors.fg,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openAddDiscount(BuildContext context) {
+    var name = '';
+    var pct = 10;
+    showPgSheet(
+      context: context,
+      title: 'New discount',
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (_, setSt) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Field(
+              label: 'Name',
+              placeholder: 'e.g. Company league Mondays',
+              value: name,
+              onChanged: (v) => setSt(() => name = v),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Discount',
+                  style: TextStyle(fontSize: 14, color: AppColors.fg),
+                ),
+                StepperControl(
+                  value: pct,
+                  step: 5,
+                  suffix: '%',
+                  onChanged: (v) => setSt(() => pct = min(80, v)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            PgButton(
+              full: true,
+              onPressed: name.trim().length < 3
+                  ? null
+                  : () {
+                      setState(() {
+                        _specials.add((
+                          name: name.trim(),
+                          value: '−$pct%',
+                          on: true,
+                        ));
+                      });
+                      Navigator.of(sheetCtx).pop();
+                    },
+              child: const Text('Add discount'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AvailabilityMgmtScreen extends StatelessWidget {
+  const AvailabilityMgmtScreen({
+    super.key,
+    required this.nav,
+    required this.goCalendar,
+  });
+
+  final NavStack nav;
+  final VoidCallback goCalendar;
+
+  @override
+  Widget build(BuildContext context) {
+    final v = useVenue(context);
+    final s = v.store;
+    final ids = v.venuePitches.map((p) => p.id).toSet();
+    final mine = s.blocks.where((b) => ids.contains(b.pitchId)).toList();
+    final upcomingClosures = s.closures
+        .where((c) => c.date.compareTo(dayKey(0)) >= 0)
+        .toList();
+
+    int affected(String k) => v.venueBookings
+        .where((b) =>
+            b.date == k &&
+            (b.status == BookingStatus.pending ||
+                b.status == BookingStatus.confirmed))
+        .length;
+
+    return Screen(
+      animate: ScreenAnimation.pushIn,
+      children: [
+        TopBar(
+          title: const Text('Opening hours'),
+          subtitle: 'Availability & closures',
+          onBack: nav.pop,
+          right: PgButton(
+            size: PgButtonSize.sm,
+            variant: PgButtonVariant.secondary,
+            icon: LucideIcons.calendarDays,
+            onPressed: goCalendar,
+            child: const Text('Calendar'),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppColors.lime.withValues(alpha: 0.05),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: AppColors.lime.withValues(alpha: 0.2),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(
+                      LucideIcons.calendarDays,
+                      size: 18,
+                      color: AppColors.lime,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Your calendar, walk-ins and player booking slots follow these hours automatically.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.45,
+                          color: AppColors.fg.withValues(alpha: 0.85),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
+              const Text(
+                'Weekly hours',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.fg,
+                ),
+              ),
+              const SizedBox(height: 8),
+              PgCard(
+                clip: true,
+                child: Column(
+                  children: [
+                    for (int i = 0; i < s.hours.length; i++)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                        decoration: i < s.hours.length - 1
+                            ? const BoxDecoration(
+                                border: Border(
+                                  bottom: BorderSide(color: AppColors.line),
+                                ),
+                              )
+                            : null,
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 44,
+                              child: Text(
+                                weekdays[i],
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppColors.fg,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: GestureDetector(
+                                onTap: s.hours[i].on
+                                    ? () => _openEditDay(context, s, i)
+                                    : null,
+                                child: Row(
+                                  children: [
+                                    Text(
+                                      s.hours[i].on
+                                          ? '${s.hours[i].open} – ${s.hours[i].close}'
+                                          : 'Closed',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        color: s.hours[i].on
+                                            ? AppColors.fg
+                                            : AppColors.muted,
+                                      ),
+                                    ),
+                                    if (s.hours[i].on) ...[
+                                      const SizedBox(width: 6),
+                                      const Icon(
+                                        LucideIcons.pencil,
+                                        size: 13,
+                                        color: AppColors.muted,
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                            Toggle(
+                              on: s.hours[i].on,
+                              label: '${weekdays[i]} open',
+                              onChanged: (val) {
+                                s.setDayHours([i], on: val);
+                                s.toast(
+                                  '${weekdays[i]} ${val ? 'open' : 'closed'} · calendar updated',
+                                  ToastTone.info,
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
+              const Text(
+                'Pitch hours',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.fg,
+                ),
+              ),
+              const SizedBox(height: 2),
+              const Text(
+                'A pitch is bookable when both the venue and the pitch are open.',
+                style: TextStyle(fontSize: 12, color: AppColors.muted),
+              ),
+              const SizedBox(height: 8),
+              PgCard(
+                clip: true,
+                child: Column(
+                  children: [
+                    for (int i = 0; i < v.venuePitches.length; i++)
+                      ListRow(
+                        icon: LucideIcons.clock,
+                        title: v.venuePitches[i].name,
+                        subtitle:
+                            '${v.venuePitches[i].open} – ${v.venuePitches[i].close}',
+                        isLast: i == v.venuePitches.length - 1,
+                        onTap: () => nav.push(
+                          'pitchForm',
+                          {'id': v.venuePitches[i].id},
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Closed days & holidays',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.fg,
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () => _openAddClosure(context, s, affected),
+                    child: const Row(
+                      children: [
+                        Icon(
+                          LucideIcons.plus,
+                          size: 15,
+                          color: AppColors.lime,
+                        ),
+                        SizedBox(width: 4),
+                        Text(
+                          'Add',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.lime,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (upcomingClosures.isNotEmpty)
+                PgCard(
+                  clip: true,
+                  child: Column(
+                    children: [
+                      for (int i = 0; i < upcomingClosures.length; i++)
+                        () {
+                          final c = upcomingClosures[i];
+                          final n = affected(c.date);
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 14,
+                            ),
+                            decoration: i < upcomingClosures.length - 1
+                                ? const BoxDecoration(
+                                    border: Border(
+                                      bottom: BorderSide(color: AppColors.line),
+                                    ),
+                                  )
+                                : null,
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 36,
+                                  height: 36,
+                                  decoration: BoxDecoration(
+                                    color:
+                                        AppColors.warn.withValues(alpha: 0.1),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: const Icon(
+                                    LucideIcons.calendarOff,
+                                    size: 17,
+                                    color: AppColors.warn,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        c.label,
+                                        style: const TextStyle(
+                                          fontSize: 14,
+                                          color: AppColors.fg,
+                                        ),
+                                      ),
+                                      Text(
+                                        '${DateFormat('EEEE, d MMMM').format(fromKey(c.date))}${n > 0 ? ' · $n booking${n > 1 ? 's' : ''} affected' : ''}',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: n > 0
+                                              ? AppColors.warn
+                                              : AppColors.muted,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(
+                                    LucideIcons.trash2,
+                                    size: 17,
+                                    color: AppColors.muted,
+                                  ),
+                                  onPressed: () {
+                                    s.removeClosure(c.id);
+                                    s.toast(
+                                      'Day reopened · calendar updated',
+                                      ToastTone.info,
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          );
+                        }(),
+                    ],
+                  ),
+                )
+              else
+                const PgCard(
+                  padding: EdgeInsets.all(20),
+                  child: Text(
+                    'No upcoming closures.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 14, color: AppColors.muted),
+                  ),
+                ),
+              const SizedBox(height: 24),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Blocked slots & maintenance',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.fg,
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: goCalendar,
+                    child: const Row(
+                      children: [
+                        Icon(
+                          LucideIcons.ban,
+                          size: 15,
+                          color: AppColors.lime,
+                        ),
+                        SizedBox(width: 4),
+                        Text(
+                          'Block a slot',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.lime,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (mine.isNotEmpty)
+                PgCard(
+                  clip: true,
+                  child: Column(
+                    children: [
+                      for (int i = 0; i < mine.length; i++)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 14,
+                          ),
+                          decoration: i < mine.length - 1
+                              ? const BoxDecoration(
+                                  border: Border(
+                                    bottom: BorderSide(color: AppColors.line),
+                                  ),
+                                )
+                              : null,
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.06),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                alignment: Alignment.center,
+                                child: const Icon(
+                                  LucideIcons.wrench,
+                                  size: 17,
+                                  color: AppColors.muted,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '${s.pitchById(mine[i].pitchId).name} · ${mine[i].time}',
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        color: AppColors.fg,
+                                      ),
+                                    ),
+                                    Text(
+                                      '${relDay(mine[i].date)} · ${mine[i].reason}',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppColors.muted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              PgButton(
+                                size: PgButtonSize.sm,
+                                variant: PgButtonVariant.secondary,
+                                onPressed: () => s.toggleBlock(
+                                  mine[i].pitchId,
+                                  mine[i].date,
+                                  mine[i].time,
+                                ),
+                                child: const Text('Reopen'),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                )
+              else
+                const PgCard(
+                  padding: EdgeInsets.all(20),
+                  child: Text(
+                    'No blocked slots.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 14, color: AppColors.muted),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _openEditDay(BuildContext context, AppStore s, int idx) {
+    var open = s.hours[idx].open;
+    var close = s.hours[idx].close;
+    var all = false;
+    final dayName = fmtDate(
+      addDays(dayKey(0), (idx - weekdayIdx(dayKey(0)) + 7) % 7),
+      weekdayOnly: true,
+    );
+
+    showPgSheet(
+      context: context,
+      title: '$dayName hours',
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (_, setSt) {
+          final valid = toMin(close, isClose: true) > toMin(open);
+          final slotCount = max(
+            0,
+            (toMin(close, isClose: true) - toMin(open)) ~/ 60,
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: PgSelect(
+                      label: 'Opens',
+                      value: open,
+                      onChanged: (v) => setSt(() => open = v),
+                      options: hourOptions.sublist(0, hourOptions.length - 1),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: PgSelect(
+                      label: 'Closes',
+                      value: close,
+                      onChanged: (v) => setSt(() => close = v),
+                      options: hourOptions.sublist(1),
+                    ),
+                  ),
+                ],
+              ),
+              if (!valid)
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text(
+                    'Closing time must be after opening time.',
+                    style: TextStyle(fontSize: 12, color: AppColors.bad),
+                  ),
+                ),
+              const SizedBox(height: 20),
+              const Text(
+                'Quick presets',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.fg,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final pr in const [
+                    ('09:00', '00:00'),
+                    ('08:00', '23:00'),
+                    ('16:00', '00:00'),
+                    ('10:00', '22:00'),
+                  ])
+                    PgChip(
+                      active: open == pr.$1 && close == pr.$2,
+                      onTap: () => setSt(() {
+                        open = pr.$1;
+                        close = pr.$2;
+                      }),
+                      child: Text('${pr.$1} – ${pr.$2}'),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'Apply to',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.fg,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: [
+                  PgChip(
+                    active: !all,
+                    onTap: () => setSt(() => all = false),
+                    child: Text('Only ${weekdays[idx]}'),
+                  ),
+                  PgChip(
+                    active: all,
+                    onTap: () => setSt(() => all = true),
+                    child: const Text('All open days'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.04),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  'Players will see $slotCount hourly slots per pitch on this day.',
+                  style: const TextStyle(fontSize: 13, color: AppColors.muted),
+                ),
+              ),
+              const SizedBox(height: 16),
+              PgButton(
+                full: true,
+                onPressed: valid
+                    ? () {
+                        final days = all
+                            ? [
+                                for (int k = 0; k < s.hours.length; k++)
+                                  if (s.hours[k].on) k,
+                              ]
+                            : [idx];
+                        s.setDayHours(days, open: open, close: close);
+                        s.toast('Hours updated · calendar refreshed');
+                        Navigator.of(sheetCtx).pop();
+                      }
+                    : null,
+                child: const Text('Save hours'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _openAddClosure(
+    BuildContext context,
+    AppStore s,
+    int Function(String) affected,
+  ) {
+    var date = dayKey(7);
+    var label = '';
+    showPgSheet(
+      context: context,
+      title: 'Close the venue',
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (_, setSt) {
+          final aff = affected(date);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Date',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.fg,
+                ),
+              ),
+              const SizedBox(height: 8),
+              DateStrip(
+                value: date,
+                days: 30,
+                onChanged: (v) => setSt(() => date = v),
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'Reason',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.fg,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final r in const [
+                    'Eid al-Fitr',
+                    'Eid al-Adha',
+                    'Turf maintenance',
+                    'Private tournament',
+                  ])
+                    PgChip(
+                      active: label == r,
+                      onTap: () => setSt(() => label = r),
+                      child: Text(r),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Field(
+                placeholder: 'Or type a reason',
+                value: label,
+                onChanged: (v) => setSt(() => label = v),
+              ),
+              if (aff > 0) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.warn.withValues(alpha: 0.07),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: AppColors.warn.withValues(alpha: 0.25),
+                    ),
+                  ),
+                  child: Text(
+                    '$aff booking${aff > 1 ? 's are' : ' is'} scheduled that day — remember to contact the players.',
+                    style: const TextStyle(fontSize: 13, color: AppColors.warn),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 16),
+              PgButton(
+                full: true,
+                onPressed: label.trim().length < 3
+                    ? null
+                    : () {
+                        s.addClosure(date, label.trim());
+                        s.toast(
+                          'Closed on ${fmtDate(date)} · calendar updated',
+                        );
+                        Navigator.of(sheetCtx).pop();
+                      },
+                child: const Text('Close this day'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class ReviewsMgmtScreen extends StatefulWidget {
+  const ReviewsMgmtScreen({super.key, required this.nav});
+  final NavStack nav;
+
+  @override
+  State<ReviewsMgmtScreen> createState() => _ReviewsMgmtScreenState();
+}
+
+class _ReviewsMgmtScreenState extends State<ReviewsMgmtScreen> {
+  String _filter = 'All';
+
+  @override
+  Widget build(BuildContext context) {
+    final v = useVenue(context);
+    final s = v.store;
+    final ids = v.venuePitches.map((p) => p.id).toSet();
+    final mine =
+        s.reviews.where((r) => ids.contains(r.pitchId) && !r.flagged).toList();
+    final live = v.venuePitches.where((p) => p.reviewCount > 0).toList();
+    final total = live.fold<int>(0, (a, p) => a + p.reviewCount);
+    final avg = live.fold<double>(0, (a, p) => a + p.rating * p.reviewCount) /
+        max(1, total);
+
+    final list = mine.where((r) {
+      if (_filter == 'All') return true;
+      if (_filter == 'Needs reply') return r.reply == null;
+      if (_filter == 'Positive') return r.rating >= 4;
+      return r.rating <= 3;
+    }).toList();
+
+    return Screen(
+      animate: ScreenAnimation.pushIn,
+      children: [
+        TopBar(title: const Text('Reviews'), onBack: widget.nav.pop),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              PgCard(
+                padding: const EdgeInsets.all(20),
+                child: Row(
+                  children: [
+                    Column(
+                      children: [
+                        Text(
+                          avg.toStringAsFixed(1),
+                          style: const TextStyle(
+                            fontSize: 36,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.fg,
+                          ),
+                        ),
+                        Rating(value: avg),
+                        const SizedBox(height: 4),
+                        Text(
+                          '$total reviews',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 20),
+                    Expanded(
+                      child: Column(
+                        children: [
+                          for (final row in const [
+                            (5, 74),
+                            (4, 19),
+                            (3, 5),
+                            (2, 1),
+                            (1, 1),
+                          ])
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Row(
+                                children: [
+                                  SizedBox(
+                                    width: 12,
+                                    child: Text(
+                                      '${row.$1}',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppColors.muted,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: PgProgress(
+                                      value: row.$2.toDouble(),
+                                      height: 6,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  SizedBox(
+                                    width: 30,
+                                    child: Text(
+                                      '${row.$2}%',
+                                      textAlign: TextAlign.right,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppColors.muted,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                height: 36,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    for (final f in const [
+                      'All',
+                      'Needs reply',
+                      'Positive',
+                      'Critical',
+                    ]) ...[
+                      PgChip(
+                        active: _filter == f,
+                        onTap: () => setState(() => _filter = f),
+                        child: Text(f),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              if (list.isNotEmpty)
+                for (final r in list) ...[
+                  ReviewItem(
+                    r: r,
+                    action: Container(
+                      margin: const EdgeInsets.only(top: 12),
+                      padding: const EdgeInsets.only(top: 12),
+                      decoration: const BoxDecoration(
+                        border: Border(top: BorderSide(color: AppColors.line)),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            s.pitchById(r.pitchId).name,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                          PgButton(
+                            size: PgButtonSize.sm,
+                            variant: r.reply != null
+                                ? PgButtonVariant.ghost
+                                : PgButtonVariant.secondary,
+                            icon: LucideIcons.messageSquare,
+                            onPressed: () => _openReply(context, s, r),
+                            child: Text(r.reply != null ? 'Edit reply' : 'Reply'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ]
+              else
+                const EmptyState(
+                  icon: LucideIcons.star,
+                  title: 'Nothing here',
+                  body: 'No reviews match this filter.',
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _openReply(BuildContext context, AppStore s, Review r) {
+    var text = r.reply ?? '';
+    showPgSheet(
+      context: context,
+      title: 'Reply to review',
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (_, setSt) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final tpl in const [
+                  'Thank you for playing with us!',
+                  'Sorry about that — we’re on it.',
+                  'See you on the pitch soon!',
+                ])
+                  PgChip(
+                    onTap: () => setSt(() => text = tpl),
+                    child: Text(tpl),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextArea(
+              value: text,
+              onChanged: (v) => setSt(() => text = v),
+              placeholder: 'Write a public reply…',
+            ),
+            const SizedBox(height: 16),
+            PgButton(
+              full: true,
+              onPressed: text.trim().length < 2
+                  ? null
+                  : () {
+                      s.replyReview(r.id, text.trim());
+                      Navigator.of(sheetCtx).pop();
+                      s.toast('Reply published');
+                    },
+              child: const Text('Publish reply'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AnalyticsScreen extends StatefulWidget {
+  const AnalyticsScreen({super.key, required this.nav});
+  final NavStack nav;
+
+  @override
+  State<AnalyticsScreen> createState() => _AnalyticsScreenState();
+}
+
+class _AnalyticsScreenState extends State<AnalyticsScreen> {
+  String _period = 'weekly';
+
+  @override
+  Widget build(BuildContext context) {
+    final v = useVenue(context);
+    final s = v.store;
+    final locked = s.plan.id == PlanId.starter;
+    final now = DateTime.now();
+    final monthLabels = [
+      for (int i = 0; i < 6; i++)
+        DateFormat('MMM').format(DateTime(now.year, now.month - 5 + i, 1)),
+    ];
+
+    final data = switch (_period) {
+      'daily' => (
+          v: const <double>[180, 420, 380, 650, 1250, 1680, 1420, 890],
+          l: const ['16h', '17h', '18h', '19h', '20h', '21h', '22h', '23h'],
+          total: 6870,
+          delta: '+9.2%',
+        ),
+      'monthly' => (
+          v: const <double>[38200, 41600, 39900, 45800, 48300, 52100],
+          l: monthLabels,
+          total: 52100,
+          delta: '+7.9%',
+        ),
+      _ => (
+          v: const <double>[12400, 13900, 13100, 15200, 14720, 16800],
+          l: const ['W1', 'W2', 'W3', 'W4', 'W5', 'W6'],
+          total: 16800,
+          delta: '+14.3%',
+        ),
+    };
+
+    final done = v.venueBookings
+        .where((b) =>
+            b.status == BookingStatus.completed ||
+            b.status == BookingStatus.checkedIn)
+        .length;
+    final noShow = v.venueBookings
+        .where((b) => b.status == BookingStatus.noShow)
+        .length;
+    final noShowRate = ((noShow / max(1, done + noShow)) * 100).round();
+
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Segmented<String>(
+          value: _period,
+          onChanged: (val) => setState(() => _period = val),
+          options: const [
+            SegmentedOption(value: 'daily', label: Text('Daily')),
+            SegmentedOption(value: 'weekly', label: Text('Weekly')),
+            SegmentedOption(value: 'monthly', label: Text('Monthly')),
+          ],
+        ),
+        const SizedBox(height: 16),
+        PgCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                _period == 'daily'
+                    ? 'Today by hour'
+                    : _period == 'weekly'
+                        ? 'This week'
+                        : 'This month',
+                style: const TextStyle(fontSize: 12, color: AppColors.muted),
+              ),
+              const SizedBox(height: 4),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    fmtDH(data.total),
+                    style: const TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.5,
+                      color: AppColors.fg,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.lime.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      data.delta,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.lime,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              LineChart(values: data.v, labels: data.l, height: 130),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: Stat(
+                label: 'Bookings',
+                value: Text('${v.venueBookings.length + 312}'),
+                sub: const Text('This month'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Stat(
+                label: 'Occupancy',
+                value: Text('74%'),
+                sub: Text('+6 pts', style: TextStyle(color: AppColors.lime)),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            const Expanded(
+              child: Stat(
+                label: 'Avg. booking',
+                value: Text('268 DH'),
+                sub: Text('Per reservation'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Stat(
+                label: 'No-show rate',
+                value: Text('$noShowRate%'),
+                sub: Text('$noShow this week'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 28),
+        const Text(
+          'Most popular time slots',
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w600,
+            color: AppColors.fg,
+          ),
+        ),
+        const SizedBox(height: 12),
+        PgCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              for (final row in const [
+                ('21:00', 96),
+                ('20:00', 92),
+                ('22:00', 81),
+                ('19:00', 74),
+                ('18:00', 52),
+                ('17:00', 31),
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 48,
+                        child: Text(
+                          row.$1,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Container(
+                          height: 24,
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.04),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          alignment: Alignment.centerLeft,
+                          child: FractionallySizedBox(
+                            widthFactor: row.$2 / 100.0,
+                            child: Container(
+                              height: 24,
+                              padding: const EdgeInsets.only(right: 8),
+                              decoration: BoxDecoration(
+                                color: AppColors.forest,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              alignment: Alignment.centerRight,
+                              child: Text(
+                                '${row.$2}%',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.lime,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 28),
+        const Text(
+          'Pitch performance',
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w600,
+            color: AppColors.fg,
+          ),
+        ),
+        const SizedBox(height: 12),
+        for (int i = 0; i < v.livePitches.length; i++) ...[
+          () {
+            final p = v.livePitches[i];
+            final rev = i < 2 ? [31200, 20900][i] : 8400;
+            final occ = i < 2 ? [82, 66][i] : 40;
+            return PgCard(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.asset(
+                      p.images.first,
+                      width: 48,
+                      height: 48,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              p.name,
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.fg,
+                              ),
+                            ),
+                            Text(
+                              fmtDH(rev),
+                              style: const TextStyle(
+                                fontSize: 14,
+                                color: AppColors.fg,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        PgProgress(value: occ.toDouble(), height: 6),
+                        const SizedBox(height: 4),
+                        Text(
+                          '$occ% occupancy · ${s.availableCount(p.id)} free today · ${p.rating.toStringAsFixed(1)}★',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }(),
+          const SizedBox(height: 10),
+        ],
+      ],
+    );
+
+    return Screen(
+      animate: ScreenAnimation.pushIn,
+      children: [
+        TopBar(
+          title: const Text('Revenue & analytics'),
+          onBack: widget.nav.pop,
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+          child: Stack(
+            children: [
+              IgnorePointer(
+                ignoring: locked,
+                child: ImageFiltered(
+                  imageFilter: locked
+                      ? ImageFilter.blur(sigmaX: 4, sigmaY: 4)
+                      : ImageFilter.blur(sigmaX: 0, sigmaY: 0),
+                  child: body,
+                ),
+              ),
+              if (locked)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 80,
+                  child: Container(
+                    padding: const EdgeInsets.all(24),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: AppColors.lime.withValues(alpha: 0.25),
+                      ),
+                      boxShadow: const [
+                        BoxShadow(color: Colors.black54, blurRadius: 24),
+                      ],
+                    ),
+                    child: Column(
+                      children: [
+                        Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            color: AppColors.lime,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Icon(
+                            LucideIcons.lock,
+                            size: 22,
+                            color: AppColors.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        const Text(
+                          'Analytics is a Pro feature',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.fg,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'Unlock revenue trends, peak hours and pitch performance.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        PgButton(
+                          full: true,
+                          onPressed: () => widget.nav.push('plans'),
+                          child: const Text('Upgrade to Pro · 199 DH'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class SubscriptionScreen extends StatelessWidget {
+  const SubscriptionScreen({super.key, required this.nav});
+  final NavStack nav;
+
+  @override
+  Widget build(BuildContext context) {
+    final v = useVenue(context);
+    final s = v.store;
+    final pl = planById(s.plan.id);
+    final now = DateTime.now();
+    final renewDate = DateTime(now.year, now.month + 1, 1);
+    final renew = DateFormat('d MMMM y').format(renewDate);
+    final price =
+        s.plan.billing == BillingCycle.yearly ? yearlyPrice(pl.monthly) : pl.monthly;
+
+    final invoices = [
+      for (int i = 0; i < 4; i++)
+        (
+          id: 'INV-2025-${(42 - i).toString().padLeft(4, '0')}',
+          date: DateFormat('d MMM y').format(DateTime(now.year, now.month - i, 1)),
+          amount: i == 0 ? price : 199,
+        ),
+    ];
+
+    return Screen(
+      animate: ScreenAnimation.pushIn,
+      children: [
+        TopBar(title: const Text('Subscription'), onBack: nav.pop),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [AppColors.forest, Color(0xFF0F1C14)],
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: AppColors.lime.withValues(alpha: 0.25),
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Stack(
+                  children: [
+                    Positioned(
+                      right: -16,
+                      top: -16,
+                      child: Icon(
+                        LucideIcons.sparkles,
+                        size: 80,
+                        color: AppColors.lime.withValues(alpha: 0.1),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Tag(tone: TagTone.lime, child: Text('Active')),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            '${pl.name} plan',
+                            style: const TextStyle(
+                              fontSize: 24,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.fg,
+                            ),
+                          ),
+                          Text(
+                            '${NumberFormat('#,##0').format(price)} DH / ${s.plan.billing == BillingCycle.yearly ? 'year' : 'month'} · renews $renew',
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: AppColors.fg.withValues(alpha: 0.7),
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          _usageBar(
+                            'Pitches',
+                            v.venuePitches.length,
+                            pl.pitches,
+                          ),
+                          const SizedBox(height: 12),
+                          _usageBar('Staff seats', s.staff.length, pl.staff),
+                          const SizedBox(height: 20),
+                          PgButton(
+                            full: true,
+                            icon: LucideIcons.zap,
+                            onPressed: () => nav.push('plans'),
+                            child: const Text('Upgrade or change plan'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
+              const Text(
+                'Billing history',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.fg,
+                ),
+              ),
+              const SizedBox(height: 8),
+              PgCard(
+                clip: true,
+                child: Column(
+                  children: [
+                    for (int i = 0; i < invoices.length; i++)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 14,
+                        ),
+                        decoration: i < invoices.length - 1
+                            ? const BoxDecoration(
+                                border: Border(
+                                  bottom: BorderSide(color: AppColors.line),
+                                ),
+                              )
+                            : null,
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.06),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              alignment: Alignment.center,
+                              child: const Icon(
+                                LucideIcons.receipt,
+                                size: 17,
+                                color: AppColors.muted,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    invoices[i].date,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w500,
+                                      color: AppColors.fg,
+                                    ),
+                                  ),
+                                  Text(
+                                    invoices[i].id,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Text(
+                              '${invoices[i].amount} DH',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.fg,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            const StatusBadge(status: 'paid'),
+                            const SizedBox(width: 8),
+                            GestureDetector(
+                              onTap: () => s.toast('Invoice PDF downloaded'),
+                              child: const Icon(
+                                LucideIcons.download,
+                                size: 17,
+                                color: AppColors.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
+              PgCard(
+                clip: true,
+                child: Column(
+                  children: [
+                    ListRow(
+                      icon: LucideIcons.creditCard,
+                      title: 'Payment method',
+                      subtitle: 'Bank transfer · CIH Bank',
+                      onTap: () =>
+                          s.toast('Payment method settings', ToastTone.info),
+                    ),
+                    ListRow(
+                      icon: LucideIcons.logOut,
+                      title: 'Cancel subscription',
+                      danger: true,
+                      isLast: true,
+                      onTap: () => showPgDialog(
+                        context: context,
+                        title: 'Cancel subscription?',
+                        body:
+                            'Your pitches stay live until $renew. After that, new bookings are paused.',
+                        confirmLabel: 'Cancel plan',
+                        tone: PgButtonVariant.danger,
+                        onConfirm: () => s.toast(
+                          'Subscription ends on $renew',
+                          ToastTone.info,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _usageBar(String label, int used, int maxSeats) {
+    return Column(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                color: AppColors.fg.withValues(alpha: 0.7),
+              ),
+            ),
+            Text(
+              '$used / ${maxSeats > 90 ? '∞' : maxSeats}',
+              style: const TextStyle(fontSize: 12, color: AppColors.fg),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        PgProgress(value: (used / min(maxSeats, 10)) * 100),
+      ],
+    );
+  }
+}
+
+class ChangePlanScreen extends StatefulWidget {
+  const ChangePlanScreen({super.key, required this.nav});
+  final NavStack nav;
+
+  @override
+  State<ChangePlanScreen> createState() => _ChangePlanScreenState();
+}
+
+class _ChangePlanScreenState extends State<ChangePlanScreen> {
+  late PlanSelection _v;
+
+  @override
+  void initState() {
+    super.initState();
+    _v = context.read<AppStore>().plan;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<AppStore>();
+    final same = _v.id == s.plan.id && _v.billing == s.plan.billing;
+
+    return Screen(
+      animate: ScreenAnimation.pushIn,
+      footer: Footer(
+        child: PgButton(
+          full: true,
+          size: PgButtonSize.lg,
+          onPressed: same
+              ? null
+              : () {
+                  s.setPlan(_v.id, _v.billing);
+                  s.toast('You’re now on ${planById(_v.id).name}');
+                  widget.nav.pop();
+                },
+          child: Text(
+            same ? 'Current plan' : 'Switch to ${planById(_v.id).name}',
+          ),
+        ),
+      ),
+      children: [
+        TopBar(title: const Text('Change plan'), onBack: widget.nav.pop),
+        PlansPicker(
+          value: _v,
+          current: s.plan.id,
+          onChanged: (val) => setState(() => _v = val),
+        ),
+      ],
+    );
+  }
+}
+
+class BusinessSettingsScreen extends StatefulWidget {
+  const BusinessSettingsScreen({super.key, required this.nav});
+  final NavStack nav;
+
+  @override
+  State<BusinessSettingsScreen> createState() => _BusinessSettingsScreenState();
+}
+
+class _BusinessSettingsScreenState extends State<BusinessSettingsScreen> {
+  late BusinessSettingsData _d;
+
+  @override
+  void initState() {
+    super.initState();
+    _d = context.read<AppStore>().business;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.read<AppStore>();
+    return Screen(
+      animate: ScreenAnimation.pushIn,
+      footer: Footer(
+        child: PgButton(
+          full: true,
+          size: PgButtonSize.lg,
+          onPressed: () {
+            s.setBusiness(_d);
+            s.toast('Business settings saved');
+          },
+          child: const Text('Save settings'),
+        ),
+      ),
+      children: [
+        TopBar(
+          title: const Text('Business settings'),
+          onBack: widget.nav.pop,
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+          child: Column(
+            children: [
+              Field(
+                label: 'Business name',
+                icon: LucideIcons.store,
+                value: _d.name,
+                onChanged: (v) => setState(() => _d = _d.copyWith(name: v)),
+              ),
+              const SizedBox(height: 12),
+              Field(
+                label: 'Business phone',
+                icon: LucideIcons.phone,
+                value: _d.phone,
+                onChanged: (v) => setState(() => _d = _d.copyWith(phone: v)),
+              ),
+              const SizedBox(height: 12),
+              PgSelect(
+                label: 'City',
+                value: _d.city,
+                onChanged: (v) => setState(() => _d = _d.copyWith(city: v)),
+                options: cities,
+              ),
+              const SizedBox(height: 12),
+              Field(
+                label: 'Address',
+                icon: LucideIcons.mapPin,
+                value: _d.address,
+                onChanged: (v) => setState(() => _d = _d.copyWith(address: v)),
+              ),
+              const SizedBox(height: 24),
+              SettingsGroup(
+                title: 'Bookings',
+                children: [
+                  ListRow(
+                    icon: LucideIcons.zap,
+                    title: 'Auto-accept requests',
+                    subtitle: 'Confirm app bookings instantly',
+                    right: Toggle(
+                      on: _d.autoAccept,
+                      onChanged: (v) =>
+                          setState(() => _d = _d.copyWith(autoAccept: v)),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Free cancellation window',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.fg,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        GridView.count(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          crossAxisCount: 3,
+                          mainAxisSpacing: 8,
+                          crossAxisSpacing: 8,
+                          childAspectRatio: 2.6,
+                          children: [
+                            for (final p in const ['2h', '6h', '24h'])
+                              PgChip(
+                                active: _d.policy == p,
+                                onTap: () =>
+                                    setState(() => _d = _d.copyWith(policy: p)),
+                                child: Text('$p before'),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              SettingsGroup(
+                title: 'Workspace',
+                children: [
+                  ListRow(
+                    icon: LucideIcons.house,
+                    title: 'Switch to Player workspace',
+                    onTap: () => s.go(Role.player, 'home'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.logOut,
+                    title: 'Leave owner workspace',
+                    subtitle: 'Restart owner onboarding (demo)',
+                    danger: true,
+                    isLast: true,
+                    onTap: () => showPgDialog(
+                      context: context,
+                      title: 'Restart owner onboarding?',
+                      body:
+                          'Your demo data stays intact. You’ll see the registration flow again.',
+                      confirmLabel: 'Restart',
+                      onConfirm: () => s.setFlag(ownerOnboarded: false),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}

@@ -1,0 +1,1493 @@
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:provider/provider.dart';
+import '../../core/theme/tokens.dart';
+import '../../core/utils/format.dart';
+import '../../data/models.dart';
+import '../../data/seed.dart';
+import '../../state/app_store.dart';
+import '../../widgets/ui.dart';
+import 'player_home_explore.dart';
+
+const int _baseGames = 18;
+
+class AchievementItem {
+  const AchievementItem({
+    required this.id,
+    required this.icon,
+    required this.name,
+    required this.desc,
+    required this.cur,
+    required this.target,
+  });
+
+  final String id;
+  final IconData icon;
+  final String name;
+  final String desc;
+  final int cur;
+  final int target;
+
+  bool get done => cur >= target;
+}
+
+class PlayerStatsData {
+  const PlayerStatsData({
+    required this.mine,
+    required this.completed,
+    required this.games,
+    required this.myReviews,
+    required this.xp,
+    required this.levelName,
+    required this.levelAt,
+    required this.levelIndex,
+    required this.nextName,
+    required this.nextAt,
+    required this.achievements,
+    required this.unlocked,
+    required this.citiesCount,
+  });
+
+  final List<Booking> mine;
+  final List<Booking> completed;
+  final int games;
+  final int myReviews;
+  final int xp;
+  final String levelName;
+  final int levelAt;
+  final int levelIndex;
+  final String? nextName;
+  final int? nextAt;
+  final List<AchievementItem> achievements;
+  final int unlocked;
+  final int citiesCount;
+}
+
+PlayerStatsData computePlayerStats(AppStore s) {
+  final mine = playerBookingsOf(s);
+  final completed =
+      mine.where((b) => b.status == BookingStatus.completed).toList();
+  final games = _baseGames + completed.length;
+  final myReviews =
+      s.reviews.where((r) => r.author == s.profile.name).length;
+  final xp = games * 100 + myReviews * 50;
+
+  const levels = [
+    ('Rookie', 0),
+    ('Amateur', 800),
+    ('Regular', 1600),
+    ('Pro', 3000),
+    ('Legend', 5000),
+  ];
+  final reached = levels.where((l) => xp >= l.$2).toList();
+  final li = reached.length - 1;
+  final curLevel = levels[li];
+  final nextLevel = li + 1 < levels.length ? levels[li + 1] : null;
+
+  final citySet = {
+    ...completed.map((b) => s.pitchById(b.pitchId).city),
+    'Casablanca',
+  };
+  final atlas = 3 + completed.where((b) => b.pitchId == 'p1').length;
+  final night =
+      3 + completed.where((b) => hourOf(b.time) >= 21).length;
+
+  final achievements = [
+    AchievementItem(
+      id: 'first',
+      icon: LucideIcons.target,
+      name: 'First Match',
+      desc: 'Complete your first booking',
+      cur: games,
+      target: 1,
+    ),
+    AchievementItem(
+      id: 'regular',
+      icon: LucideIcons.repeat2,
+      name: 'Regular Player',
+      desc: 'Play 10 matches',
+      cur: games,
+      target: 10,
+    ),
+    AchievementItem(
+      id: 'lover',
+      icon: LucideIcons.heart,
+      name: 'Football Lover',
+      desc: 'Play 25 matches',
+      cur: games,
+      target: 25,
+    ),
+    AchievementItem(
+      id: 'loyal',
+      icon: LucideIcons.medal,
+      name: 'Loyal Player',
+      desc: 'Play 5 times at the same venue',
+      cur: atlas,
+      target: 5,
+    ),
+    AchievementItem(
+      id: 'night',
+      icon: LucideIcons.moon,
+      name: 'Night Owl',
+      desc: 'Play 5 matches after 21:00',
+      cur: night,
+      target: 5,
+    ),
+    AchievementItem(
+      id: 'explorer',
+      icon: LucideIcons.globe,
+      name: 'Explorer',
+      desc: 'Play in 3 different cities',
+      cur: citySet.length,
+      target: 3,
+    ),
+    AchievementItem(
+      id: 'critic',
+      icon: LucideIcons.star,
+      name: 'Trusted Reviewer',
+      desc: 'Write 3 reviews',
+      cur: myReviews,
+      target: 3,
+    ),
+    const AchievementItem(
+      id: 'streak',
+      icon: LucideIcons.flame,
+      name: 'On Fire',
+      desc: 'Play 4 weeks in a row',
+      cur: 4,
+      target: 4,
+    ),
+  ];
+
+  return PlayerStatsData(
+    mine: mine,
+    completed: completed,
+    games: games,
+    myReviews: myReviews,
+    xp: xp,
+    levelName: curLevel.$1,
+    levelAt: curLevel.$2,
+    levelIndex: li + 1,
+    nextName: nextLevel?.$1,
+    nextAt: nextLevel?.$2,
+    achievements: achievements,
+    unlocked: achievements.where((a) => a.done).length,
+    citiesCount: citySet.length,
+  );
+}
+
+class ProfileTab extends StatelessWidget {
+  const ProfileTab({super.key, required this.ctx});
+  final PlayerCtx ctx;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<AppStore>();
+    final st = computePlayerStats(s);
+    final xpPct = st.nextAt != null
+        ? ((st.xp - st.levelAt) / (st.nextAt! - st.levelAt)) * 100
+        : 100.0;
+
+    return Screen(
+      children: [
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Container(
+              height: 112,
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [AppColors.forest, Color(0xFF18301F), AppColors.ink],
+                ),
+              ),
+            ),
+            Positioned(
+              right: 16,
+              top: 16,
+              child: PgIconButton(
+                icon: LucideIcons.settings,
+                label: 'Settings',
+                onPressed: () => ctx.nav.push('settings'),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 64, 20, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Container(
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: AppColors.ink, width: 4),
+                        ),
+                        child: Avatar(
+                          name: s.profile.name,
+                          size: 88,
+                          tone: AvatarTone.lime,
+                        ),
+                      ),
+                      Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: GestureDetector(
+                          onTap: () => s.toast('Photo updated'),
+                          child: Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              color: AppColors.raised,
+                              shape: BoxShape.circle,
+                              border:
+                                  Border.all(color: AppColors.ink, width: 2),
+                            ),
+                            alignment: Alignment.center,
+                            child: const Icon(
+                              LucideIcons.camera,
+                              size: 15,
+                              color: AppColors.fg,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    s.profile.name,
+                    style: const TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.4,
+                      color: AppColors.fg,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      const Icon(
+                        LucideIcons.mapPin,
+                        size: 14,
+                        color: AppColors.muted,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '${s.profile.city} · ${s.profile.position} · Since 2024',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.line),
+            ),
+            child: Row(
+              children: [
+                _statCol('${st.mine.length + 20}', 'Bookings'),
+                Container(width: 1, height: 34, color: AppColors.line),
+                _statCol('${st.games}', 'Games played'),
+                Container(width: 1, height: 34, color: AppColors.line),
+                _statCol('${st.myReviews}', 'Reviews'),
+              ],
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+          child: PgCard(
+            onTap: () => ctx.nav.push('journey'),
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: AppColors.lime,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        LucideIcons.trophy,
+                        size: 20,
+                        color: AppColors.ink,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Level ${st.levelIndex}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                          Text(
+                            st.levelName,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 15,
+                              color: AppColors.fg,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      '${NumberFormat('#,##0').format(st.xp)} XP',
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.lime,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    const Icon(
+                      LucideIcons.chevronRight,
+                      size: 18,
+                      color: AppColors.muted,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                PgProgress(value: xpPct),
+                const SizedBox(height: 8),
+                Text(
+                  st.nextAt != null
+                      ? '${NumberFormat('#,##0').format(st.nextAt! - st.xp)} XP to ${st.nextName}'
+                      : 'Max level reached',
+                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+          child: PlayerReliabilityCard(
+            reliability: s.reliabilityForPlayer(),
+          ),
+        ),
+        Section(
+          title: 'Achievements',
+          action: '${st.unlocked}/${st.achievements.length}',
+          onAction: () => ctx.nav.push('achievements'),
+          child: SizedBox(
+            height: 112,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              itemCount: st.achievements.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder: (_, i) => _AchievementBadge(
+                a: st.achievements[i],
+                small: true,
+                onTap: () => ctx.nav.push('achievements'),
+              ),
+            ),
+          ),
+        ),
+        Section(
+          title: 'Account',
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: PgCard(
+              clip: true,
+              child: Column(
+                children: [
+                  ListRow(
+                    icon: LucideIcons.user,
+                    title: 'Edit profile',
+                    subtitle: s.profile.phone,
+                    onTap: () => ctx.nav.push('editProfile'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.bell,
+                    title: 'Notifications',
+                    onTap: () => ctx.nav.push('notifications'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.settings,
+                    title: 'Settings',
+                    subtitle: 'Language, privacy, account',
+                    onTap: () => ctx.nav.push('settings'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.building2,
+                    title: 'Switch to Owner workspace',
+                    subtitle: s.activeTenant.name,
+                    onTap: () => s.go(Role.owner, 'dashboard'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.circleHelp,
+                    title: 'Help & support',
+                    onTap: () => s.toast('Support chat opened', ToastTone.info),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.logOut,
+                    title: 'Sign out',
+                    danger: true,
+                    isLast: true,
+                    right: const SizedBox.shrink(),
+                    onTap: () => showPgDialog(
+                      context: context,
+                      title: 'Sign out?',
+                      body:
+                          'You can sign back in anytime with your phone number.',
+                      confirmLabel: 'Sign out',
+                      tone: PgButtonVariant.danger,
+                      onConfirm: () => s.setFlag(playerAuthed: false),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 32),
+          child: Text(
+            'SIR TL3B v1.0 · Made in Morocco',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12, color: AppColors.muted),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _statCol(String val, String label) {
+    return Expanded(
+      child: Column(
+        children: [
+          Text(
+            val,
+            style: const TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w600,
+              color: AppColors.fg,
+            ),
+          ),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 12, color: AppColors.muted),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AchievementBadge extends StatelessWidget {
+  const _AchievementBadge({
+    required this.a,
+    this.small = false,
+    this.onTap,
+  });
+
+  final AchievementItem a;
+  final bool small;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final done = a.done;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: small ? 92 : null,
+        padding: EdgeInsets.all(small ? 12 : 16),
+        decoration: BoxDecoration(
+          color: done
+              ? AppColors.lime.withValues(alpha: 0.06)
+              : AppColors.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: done ? AppColors.lime.withValues(alpha: 0.25) : AppColors.line,
+          ),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: small ? 44 : 56,
+              height: small ? 44 : 56,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: done
+                    ? AppColors.lime
+                    : Colors.white.withValues(alpha: 0.06),
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                a.icon,
+                size: small ? 20 : 24,
+                color: done ? AppColors.ink : AppColors.muted,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              a.name,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: small ? 12 : 14,
+                fontWeight: FontWeight.w600,
+                height: 1.2,
+                color: done
+                    ? AppColors.fg
+                    : AppColors.fg.withValues(alpha: 0.6),
+              ),
+            ),
+            if (!small) ...[
+              const SizedBox(height: 4),
+              Text(
+                a.desc,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 12, color: AppColors.muted),
+              ),
+              const SizedBox(height: 12),
+              if (done)
+                const Text(
+                  'Unlocked',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.lime,
+                  ),
+                )
+              else ...[
+                PgProgress(value: (a.cur / a.target) * 100, height: 6),
+                const SizedBox(height: 6),
+                Text(
+                  '${a.cur}/${a.target}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.muted,
+                  ),
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class JourneyScreen extends StatelessWidget {
+  const JourneyScreen({super.key, required this.ctx});
+  final PlayerCtx ctx;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<AppStore>();
+    final st = computePlayerStats(s);
+    final pct = st.nextAt != null
+        ? ((st.xp - st.levelAt) / (st.nextAt! - st.levelAt)) * 100
+        : 100.0;
+    final now = DateTime.now();
+    final monthLabels = [
+      for (int i = 0; i < 6; i++)
+        DateFormat('MMM').format(DateTime(now.year, now.month - 5 + i, 1)),
+    ];
+
+    return Screen(
+      animate: ScreenAnimation.pushIn,
+      children: [
+        TopBar(title: const Text('Football journey'), onBack: ctx.nav.pop),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [AppColors.forest, Color(0xFF0F1D14)],
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: AppColors.lime.withValues(alpha: 0.2),
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Stack(
+                  children: [
+                    Positioned(
+                      right: -40,
+                      top: 0,
+                      bottom: 0,
+                      width: 180,
+                      child: Opacity(
+                        opacity: 0.22,
+                        child: Image.asset(AppImages.action, fit: BoxFit.cover),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'LEVEL ${st.levelIndex}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 1.68,
+                              color: AppColors.lime,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            st.levelName,
+                            style: const TextStyle(
+                              fontSize: 30,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.5,
+                              color: AppColors.fg,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '${NumberFormat('#,##0').format(st.xp)} XP total',
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: AppColors.fg.withValues(alpha: 0.7),
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          PgProgress(value: pct),
+                          const SizedBox(height: 8),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                st.levelName,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.fg.withValues(alpha: 0.6),
+                                ),
+                              ),
+                              Text(
+                                st.nextAt != null
+                                    ? '${st.nextName} · ${NumberFormat('#,##0').format(st.nextAt)} XP'
+                                    : 'Max',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.fg.withValues(alpha: 0.6),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              PlayerReliabilityCard(
+                reliability: s.reliabilityForPlayer(),
+                compact: true,
+              ),
+              const SizedBox(height: 16),
+              GridView.count(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                crossAxisCount: 2,
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
+                childAspectRatio: 1.5,
+                children: [
+                  _journeyStat('Games played', st.games, LucideIcons.target),
+                  _journeyStat(
+                    'Hours on pitch',
+                    (st.games * 1.2).round(),
+                    LucideIcons.clock,
+                  ),
+                  _journeyStat('Venues visited', 7, LucideIcons.mapPin),
+                  _journeyStat('Cities', st.citiesCount, LucideIcons.globe),
+                ],
+              ),
+              const SizedBox(height: 16),
+              PgCard(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    const Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Games per month',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 15,
+                            color: AppColors.fg,
+                          ),
+                        ),
+                        Text(
+                          'Last 6 months',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    BarChart(
+                      values: [
+                        2,
+                        3,
+                        4,
+                        3,
+                        5,
+                        (st.completed.length + 2).toDouble(),
+                      ],
+                      labels: monthLabels,
+                      height: 110,
+                      format: (v) => '${v.round()} games',
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 28),
+              const Text(
+                'Milestones',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.fg,
+                ),
+              ),
+              const SizedBox(height: 12),
+              for (final a in st.achievements.take(4)) ...[
+                PgCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: a.done
+                              ? AppColors.lime
+                              : Colors.white.withValues(alpha: 0.06),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          a.icon,
+                          size: 18,
+                          color: a.done ? AppColors.ink : AppColors.muted,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  a.name,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.fg,
+                                  ),
+                                ),
+                                Text(
+                                  '${a.cur < a.target ? a.cur : a.target}/${a.target}',
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    color: AppColors.muted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            PgProgress(
+                              value: (a.cur / a.target) * 100,
+                              height: 6,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+              const SizedBox(height: 18),
+              const Text(
+                'Activity history',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.fg,
+                ),
+              ),
+              const SizedBox(height: 12),
+              PgCard(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                child: Column(
+                  children: [
+                    for (final b in st.completed)
+                      Container(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        decoration: const BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(color: AppColors.line),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              LucideIcons.circleCheck,
+                              size: 18,
+                              color: AppColors.ok,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    s.pitchById(b.pitchId).name,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w500,
+                                      color: AppColors.fg,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${fmtDate(b.date)} · ${b.duration} min',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Text(
+                              '+100 XP',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.lime,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Row(
+                        children: [
+                          Icon(
+                            LucideIcons.award,
+                            size: 18,
+                            color: AppColors.lime,
+                          ),
+                          SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Unlocked Regular Player',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w500,
+                                    color: AppColors.fg,
+                                  ),
+                                ),
+                                Text(
+                                  '10 matches played',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: AppColors.muted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _journeyStat(String label, int val, IconData icon) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Icon(icon, size: 18, color: AppColors.lime),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '$val',
+                style: const TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.fg,
+                ),
+              ),
+              Text(
+                label,
+                style: const TextStyle(fontSize: 12, color: AppColors.muted),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AchievementsScreen extends StatelessWidget {
+  const AchievementsScreen({super.key, required this.ctx});
+  final PlayerCtx ctx;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<AppStore>();
+    final st = computePlayerStats(s);
+
+    return Screen(
+      animate: ScreenAnimation.pushIn,
+      children: [
+        TopBar(
+          title: const Text('Achievements'),
+          subtitle: '${st.unlocked} of ${st.achievements.length} unlocked',
+          onBack: ctx.nav.pop,
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+          child: GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              childAspectRatio: 0.85,
+            ),
+            itemCount: st.achievements.length,
+            itemBuilder: (_, i) {
+              final a = st.achievements[i];
+              return _AchievementBadge(
+                a: a,
+                onTap: () => showPgSheet(
+                  context: context,
+                  builder: (_) => Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: Column(
+                      children: [
+                        Container(
+                          width: 80,
+                          height: 80,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: a.done
+                                ? AppColors.lime
+                                : Colors.white.withValues(alpha: 0.06),
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            a.icon,
+                            size: 34,
+                            color: a.done ? AppColors.ink : AppColors.muted,
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          a.name,
+                          style: const TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.fg,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          a.desc,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        SizedBox(
+                          width: 200,
+                          child: PgProgress(value: (a.cur / a.target) * 100),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          a.done
+                              ? 'Unlocked · +200 XP'
+                              : '${a.cur} of ${a.target} — keep playing!',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight:
+                                a.done ? FontWeight.w600 : FontWeight.w400,
+                            color: a.done ? AppColors.lime : AppColors.fg,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class EditProfileScreen extends StatefulWidget {
+  const EditProfileScreen({super.key, required this.ctx});
+  final PlayerCtx ctx;
+
+  @override
+  State<EditProfileScreen> createState() => _EditProfileScreenState();
+}
+
+class _EditProfileScreenState extends State<EditProfileScreen> {
+  late PlayerProfile _d;
+
+  @override
+  void initState() {
+    super.initState();
+    _d = context.read<AppStore>().profile;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.read<AppStore>();
+    return Screen(
+      animate: ScreenAnimation.pushIn,
+      footer: Footer(
+        child: PgButton(
+          full: true,
+          size: PgButtonSize.lg,
+          onPressed: () {
+            s.setProfile(_d);
+            s.toast('Profile updated');
+            widget.ctx.nav.pop();
+          },
+          child: const Text('Save changes'),
+        ),
+      ),
+      children: [
+        TopBar(title: const Text('Edit profile'), onBack: widget.ctx.nav.pop),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Column(
+                  children: [
+                    Avatar(
+                      name: _d.name.isEmpty ? 'P' : _d.name,
+                      size: 88,
+                      tone: AvatarTone.lime,
+                    ),
+                    const SizedBox(height: 12),
+                    GestureDetector(
+                      onTap: () => s.toast('Photo updated'),
+                      child: const Text(
+                        'Change photo',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                          color: AppColors.lime,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+              Field(
+                label: 'Full name',
+                icon: LucideIcons.user,
+                value: _d.name,
+                onChanged: (v) => setState(() => _d = _d.copyWith(name: v)),
+              ),
+              const SizedBox(height: 16),
+              Field(
+                label: 'Phone',
+                icon: LucideIcons.phone,
+                value: _d.phone,
+                onChanged: (v) => setState(() => _d = _d.copyWith(phone: v)),
+              ),
+              const SizedBox(height: 16),
+              Field(
+                label: 'Email',
+                icon: LucideIcons.mail,
+                value: _d.email,
+                onChanged: (v) => setState(() => _d = _d.copyWith(email: v)),
+              ),
+              const SizedBox(height: 16),
+              PgSelect(
+                label: 'City',
+                value: _d.city,
+                onChanged: (v) => setState(() => _d = _d.copyWith(city: v)),
+                options: cities,
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Preferred position',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.fg.withValues(alpha: 0.85),
+                ),
+              ),
+              const SizedBox(height: 8),
+              GridView.count(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                crossAxisCount: 2,
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                childAspectRatio: 4.0,
+                children: [
+                  for (final pos in [
+                    'Goalkeeper',
+                    'Defender',
+                    'Midfielder',
+                    'Forward',
+                  ])
+                    PgChip(
+                      active: _d.position == pos,
+                      onTap: () =>
+                          setState(() => _d = _d.copyWith(position: pos)),
+                      child: Text(pos),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class PlayerSettingsScreen extends StatelessWidget {
+  const PlayerSettingsScreen({super.key, required this.ctx});
+  final PlayerCtx ctx;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<AppStore>();
+    final st = s.settings;
+
+    return Screen(
+      animate: ScreenAnimation.pushIn,
+      children: [
+        TopBar(title: const Text('Settings'), onBack: ctx.nav.pop),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+          child: Column(
+            children: [
+              SettingsGroup(
+                title: 'Account',
+                children: [
+                  ListRow(
+                    icon: LucideIcons.user,
+                    title: 'Personal information',
+                    onTap: () => ctx.nav.push('editProfile'),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.keyRound,
+                    title: 'Change password',
+                    isLast: true,
+                    onTap: () =>
+                        s.toast('Password reset link sent', ToastTone.info),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              SettingsGroup(
+                title: 'Preferences',
+                children: [
+                  ListRow(
+                    icon: LucideIcons.languages,
+                    title: 'Language',
+                    subtitle: st.language,
+                    isLast: true,
+                    onTap: () => _openLanguageSheet(context, s),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              SettingsGroup(
+                title: 'Notifications',
+                children: [
+                  ListRow(
+                    icon: LucideIcons.calendarDays,
+                    title: 'Booking updates',
+                    subtitle: 'Confirmations, changes, cancellations',
+                    right: Toggle(
+                      on: st.bookingUpdates,
+                      onChanged: (v) =>
+                          s.setSettings(st.copyWith(bookingUpdates: v)),
+                    ),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.clock,
+                    title: 'Match reminders',
+                    subtitle: '2 hours before kick-off',
+                    right: Toggle(
+                      on: st.reminders,
+                      onChanged: (v) =>
+                          s.setSettings(st.copyWith(reminders: v)),
+                    ),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.sparkles,
+                    title: 'Offers & news',
+                    isLast: true,
+                    right: Toggle(
+                      on: st.promos,
+                      onChanged: (v) => s.setSettings(st.copyWith(promos: v)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              SettingsGroup(
+                title: 'Privacy',
+                children: [
+                  ListRow(
+                    icon: LucideIcons.eye,
+                    title: 'Public player profile',
+                    right: Toggle(
+                      on: st.publicProfile,
+                      onChanged: (v) =>
+                          s.setSettings(st.copyWith(publicProfile: v)),
+                    ),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.mapPin,
+                    title: 'Use precise location',
+                    isLast: true,
+                    right: Toggle(
+                      on: st.location,
+                      onChanged: (v) =>
+                          s.setSettings(st.copyWith(location: v)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              SettingsGroup(
+                title: 'Account management',
+                children: [
+                  ListRow(
+                    icon: LucideIcons.download,
+                    title: 'Download my data',
+                    onTap: () => s.toast(
+                      'We’ll email your data export',
+                      ToastTone.info,
+                    ),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.logOut,
+                    title: 'Sign out',
+                    onTap: () => s.setFlag(playerAuthed: false),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.trash2,
+                    title: 'Delete account',
+                    danger: true,
+                    isLast: true,
+                    onTap: () => showPgDialog(
+                      context: context,
+                      title: 'Delete your account?',
+                      body:
+                          'This permanently removes your bookings history, reviews and achievements. This can’t be undone.',
+                      confirmLabel: 'Delete',
+                      tone: PgButtonVariant.danger,
+                      onConfirm: () => s.toast(
+                        'Account deletion requested',
+                        ToastTone.info,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _openLanguageSheet(BuildContext context, AppStore s) {
+    const langs = [
+      ('English', 'English · LTR'),
+      ('Français', 'French · LTR'),
+      ('العربية', 'Arabic · RTL layout'),
+    ];
+    showPgSheet(
+      context: context,
+      title: 'Language',
+      builder: (sheetCtx) => Column(
+        children: [
+          for (final item in langs)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: GestureDetector(
+                onTap: () {
+                  s.setSettings(s.settings.copyWith(language: item.$1));
+                  Navigator.of(sheetCtx).pop();
+                  s.toast(
+                    item.$1 == 'English'
+                        ? 'Language set to English'
+                        : '${item.$1} selected — full translation ships in v1.1',
+                    ToastTone.info,
+                  );
+                },
+                child: Container(
+                  height: 64,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  decoration: BoxDecoration(
+                    color: s.settings.language == item.$1
+                        ? AppColors.lime.withValues(alpha: 0.06)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: s.settings.language == item.$1
+                          ? AppColors.lime
+                          : AppColors.line,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.$1,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.fg,
+                            ),
+                          ),
+                          Text(
+                            item.$2,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (s.settings.language == item.$1)
+                        const Icon(
+                          LucideIcons.circleCheck,
+                          size: 20,
+                          color: AppColors.lime,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class SettingsGroup extends StatelessWidget {
+  const SettingsGroup({
+    super.key,
+    required this.title,
+    required this.children,
+  });
+
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 8),
+          child: Text(
+            title.toUpperCase(),
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.8,
+              color: AppColors.muted,
+            ),
+          ),
+        ),
+        PgCard(
+          clip: true,
+          child: Column(children: children),
+        ),
+      ],
+    );
+  }
+}

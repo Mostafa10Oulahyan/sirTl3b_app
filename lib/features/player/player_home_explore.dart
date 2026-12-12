@@ -1,0 +1,1393 @@
+import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:provider/provider.dart';
+import '../../core/theme/tokens.dart';
+import '../../core/utils/format.dart';
+import '../../data/models.dart';
+import '../../data/seed.dart';
+import '../../state/app_store.dart';
+import '../../state/nav_stack.dart';
+import '../../widgets/ui.dart';
+
+enum PlayerTab { home, explore, bookings, saved, profile }
+
+enum PlayerSort { recommended, price, distance, rating }
+
+class PlayerFilters {
+  const PlayerFilters({
+    this.q = '',
+    this.city = 'All',
+    this.maxDistance = 20,
+    this.maxPrice = 400,
+    this.formats = const [],
+    this.minRating = 0,
+    required this.date,
+    this.time = 'Any',
+    this.facilities = const [],
+    this.sort = PlayerSort.recommended,
+  });
+
+  factory PlayerFilters.defaults() => PlayerFilters(date: dayKey(0));
+
+  final String q;
+  final String city;
+  final double maxDistance;
+  final int maxPrice;
+  final List<PitchFormat> formats;
+  final double minRating;
+  final String date;
+  final String time;
+  final List<String> facilities;
+  final PlayerSort sort;
+
+  PlayerFilters copyWith({
+    String? q,
+    String? city,
+    double? maxDistance,
+    int? maxPrice,
+    List<PitchFormat>? formats,
+    double? minRating,
+    String? date,
+    String? time,
+    List<String>? facilities,
+    PlayerSort? sort,
+  }) {
+    return PlayerFilters(
+      q: q ?? this.q,
+      city: city ?? this.city,
+      maxDistance: maxDistance ?? this.maxDistance,
+      maxPrice: maxPrice ?? this.maxPrice,
+      formats: formats ?? this.formats,
+      minRating: minRating ?? this.minRating,
+      date: date ?? this.date,
+      time: time ?? this.time,
+      facilities: facilities ?? this.facilities,
+      sort: sort ?? this.sort,
+    );
+  }
+}
+
+class PlayerCtx {
+  const PlayerCtx({
+    required this.nav,
+    required this.setTab,
+    required this.openExplore,
+  });
+
+  final NavStack nav;
+  final ValueChanged<PlayerTab> setTab;
+  final ValueChanged<PlayerFilters?> openExplore;
+}
+
+List<Booking> playerBookingsOf(AppStore s) =>
+    s.bookings.where((b) => b.customer.id == s.profile.id).toList();
+
+class HomeTab extends StatelessWidget {
+  const HomeTab({super.key, required this.ctx, required this.unread});
+
+  final PlayerCtx ctx;
+  final int unread;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<AppStore>();
+    final mine = playerBookingsOf(s);
+    final live =
+        s.pitches.where((p) => p.status == PitchStatus.published).toList();
+    final nearby = live.where((p) => p.city == s.profile.city).toList();
+    final featured = [...live]
+      ..sort((a, b) => b.rating.compareTo(a.rating));
+    final featuredTop = featured.take(4).toList();
+
+    final upcoming = mine
+        .where((b) =>
+            (b.status == BookingStatus.pending ||
+                b.status == BookingStatus.confirmed) &&
+            b.date.compareTo(dayKey(0)) >= 0)
+        .toList()
+      ..sort((a, b) => '${a.date}${a.time}'.compareTo('${b.date}${b.time}'));
+    final next = upcoming.isNotEmpty ? upcoming.first : null;
+
+    final h = DateTime.now().hour;
+    final greet = h < 12
+        ? 'Good morning'
+        : h < 18
+            ? 'Good afternoon'
+            : 'Good evening';
+    final firstName = s.profile.name.split(' ').first;
+
+    return Screen(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+          child: Row(
+            children: [
+              Avatar(name: s.profile.name, size: 42),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$greet,',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.muted,
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: () => _openCitySheet(context, s),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            LucideIcons.mapPin,
+                            size: 15,
+                            color: AppColors.lime,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            s.profile.city,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.fg,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          const Icon(
+                            LucideIcons.chevronDown,
+                            size: 15,
+                            color: AppColors.muted,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              PgIconButton(
+                icon: LucideIcons.bell,
+                label: 'Notifications',
+                badge: unread,
+                onPressed: () => ctx.nav.push('notifications'),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
+          child: RichText(
+            text: TextSpan(
+              style: const TextStyle(
+                fontSize: 32,
+                fontWeight: FontWeight.w600,
+                height: 1.05,
+                letterSpacing: -0.6,
+                color: AppColors.fg,
+              ),
+              children: [
+                TextSpan(text: '$firstName, ready for\nyour next '),
+                const TextSpan(
+                  text: 'match?',
+                  style: TextStyle(color: AppColors.lime),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          child: GestureDetector(
+            onTap: () => ctx.openExplore(null),
+            child: Container(
+              height: 52,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: AppColors.line),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    LucideIcons.search,
+                    size: 19,
+                    color: AppColors.muted,
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Text(
+                      'Search pitches, areas…',
+                      style: TextStyle(fontSize: 15, color: AppColors.muted),
+                    ),
+                  ),
+                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: AppColors.lime,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    alignment: Alignment.center,
+                    child: const Icon(
+                      LucideIcons.slidersHorizontal,
+                      size: 16,
+                      color: AppColors.ink,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        SizedBox(
+          height: 36,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            children: [
+              PgChip(
+                icon: LucideIcons.moon,
+                onTap: () => ctx.openExplore(
+                  PlayerFilters.defaults().copyWith(time: '21:00'),
+                ),
+                child: const Text('Tonight'),
+              ),
+              const SizedBox(width: 8),
+              for (final f in formats) ...[
+                PgChip(
+                  onTap: () => ctx.openExplore(
+                    PlayerFilters.defaults().copyWith(formats: [f]),
+                  ),
+                  child: Text(f.label),
+                ),
+                const SizedBox(width: 8),
+              ],
+              PgChip(
+                onTap: () => ctx.openExplore(
+                  PlayerFilters.defaults().copyWith(maxPrice: 200),
+                ),
+                child: const Text('Under 200 DH'),
+              ),
+              const SizedBox(width: 8),
+              PgChip(
+                icon: LucideIcons.star,
+                onTap: () => ctx.openExplore(
+                  PlayerFilters.defaults().copyWith(
+                    minRating: 4.5,
+                    sort: PlayerSort.rating,
+                  ),
+                ),
+                child: const Text('Top rated'),
+              ),
+            ],
+          ),
+        ),
+        Section(
+          title: 'Your next match',
+          action: next != null ? 'All bookings' : null,
+          onAction: () => ctx.setTab(PlayerTab.bookings),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: next != null
+                ? GestureDetector(
+                    onTap: () => ctx.nav.push('booking', {'id': next.id}),
+                    child: Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [AppColors.forest, Color(0xFF142319)],
+                        ),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: AppColors.lime.withValues(alpha: 0.2),
+                        ),
+                      ),
+                      child: Column(
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '${relDay(next.date).toUpperCase()} · ${next.time}',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        letterSpacing: 1.6,
+                                        color: AppColors.lime,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      s.pitchById(next.pitchId).name,
+                                      style: const TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.fg,
+                                      ),
+                                    ),
+                                    Text(
+                                      '${s.pitchById(next.pitchId).area}, ${s.pitchById(next.pitchId).city} · ${next.duration} min',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color:
+                                            AppColors.fg.withValues(alpha: 0.7),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              StatusBadge(status: next.status.key),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          Container(
+                            padding: const EdgeInsets.only(top: 12),
+                            decoration: BoxDecoration(
+                              border: Border(
+                                top: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.1),
+                                ),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      LucideIcons.banknote,
+                                      size: 15,
+                                      color:
+                                          AppColors.fg.withValues(alpha: 0.8),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      'Pay ${fmtDH(next.price)} at venue',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color:
+                                            AppColors.fg.withValues(alpha: 0.8),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const Row(
+                                  children: [
+                                    Text(
+                                      'Details',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        color: AppColors.lime,
+                                      ),
+                                    ),
+                                    SizedBox(width: 4),
+                                    Icon(
+                                      LucideIcons.chevronRight,
+                                      size: 15,
+                                      color: AppColors.lime,
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : PgCard(
+                    padding: const EdgeInsets.all(16),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: AppColors.forest,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Icon(
+                            LucideIcons.calendarPlus,
+                            size: 20,
+                            color: AppColors.lime,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'No upcoming matches',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.fg,
+                                ),
+                              ),
+                              Text(
+                                'Book a pitch for this week.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        PgButton(
+                          size: PgButtonSize.sm,
+                          onPressed: () => ctx.openExplore(null),
+                          child: const Text('Book'),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+        ),
+        Section(
+          title: 'Featured pitches',
+          action: 'See all',
+          onAction: () => ctx.openExplore(
+            PlayerFilters.defaults().copyWith(sort: PlayerSort.rating),
+          ),
+          child: SizedBox(
+            height: 282,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              itemCount: featuredTop.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 12),
+              itemBuilder: (_, i) {
+                final p = featuredTop[i];
+                return PitchCard(
+                  variant: PitchCardVariant.feature,
+                  pitch: p,
+                  slotsLeft: s.availableCount(p.id),
+                  onOpen: () => ctx.nav.push('pitch', {'id': p.id}),
+                );
+              },
+            ),
+          ),
+        ),
+        Section(
+          title: 'Nearby in ${s.profile.city}',
+          action: 'Map',
+          onAction: () => ctx.openExplore(
+            PlayerFilters.defaults().copyWith(city: s.profile.city),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: nearby.isNotEmpty
+                ? Column(
+                    children: [
+                      for (int i = 0; i < nearby.length; i++) ...[
+                        PitchCard(
+                          variant: PitchCardVariant.row,
+                          pitch: nearby[i],
+                          slotsLeft: s.availableCount(nearby[i].id),
+                          onOpen: () =>
+                              ctx.nav.push('pitch', {'id': nearby[i].id}),
+                        ),
+                        if (i < nearby.length - 1) const SizedBox(height: 10),
+                      ],
+                    ],
+                  )
+                : PgCard(
+                    padding: const EdgeInsets.all(20),
+                    child: Text(
+                      'No pitches in ${s.profile.city} yet — we’re onboarding venues now.',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        color: AppColors.muted,
+                      ),
+                    ),
+                  ),
+          ),
+        ),
+        Section(
+          title: 'Popular locations',
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: GridView.count(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              crossAxisCount: 2,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              childAspectRatio: 1.55,
+              children: [
+                for (int i = 0; i < 4; i++)
+                  GestureDetector(
+                    onTap: () => ctx.openExplore(
+                      PlayerFilters.defaults().copyWith(city: cities[i]),
+                    ),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: AppColors.line),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Image.asset(
+                            [
+                              AppImages.casablanca,
+                              AppImages.rabat,
+                              AppImages.aerial,
+                              AppImages.tangier,
+                            ][i],
+                            fit: BoxFit.cover,
+                          ),
+                          Container(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.bottomCenter,
+                                end: Alignment.topCenter,
+                                colors: [
+                                  Colors.black.withValues(alpha: 0.8),
+                                  Colors.black.withValues(alpha: 0.1),
+                                ],
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            left: 12,
+                            bottom: 12,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  cities[i],
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.fg,
+                                  ),
+                                ),
+                                Text(
+                                  '${[86, 54, 61, 38][i]} pitches',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color:
+                                        AppColors.fg.withValues(alpha: 0.7),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 28, 20, 32),
+          child: PgCard(
+            onTap: () => s.go(Role.owner, 'dashboard'),
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: AppColors.lime,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  alignment: Alignment.center,
+                  child: const Icon(
+                    LucideIcons.building2,
+                    size: 20,
+                    color: AppColors.ink,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Own a football pitch?',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.fg,
+                        ),
+                      ),
+                      Text(
+                        'Switch to your Owner workspace — same account.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(
+                  LucideIcons.chevronRight,
+                  size: 18,
+                  color: AppColors.muted,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _openCitySheet(BuildContext context, AppStore s) {
+    showPgSheet(
+      context: context,
+      title: 'Choose your city',
+      builder: (sheetCtx) => Column(
+        children: [
+          for (final c in cities)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: GestureDetector(
+                onTap: () {
+                  s.setProfile(s.profile.copyWith(city: c));
+                  Navigator.of(sheetCtx).pop();
+                },
+                child: Container(
+                  height: 56,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  decoration: BoxDecoration(
+                    color: c == s.profile.city
+                        ? AppColors.lime.withValues(alpha: 0.06)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: c == s.profile.city
+                          ? AppColors.lime
+                          : AppColors.line,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            LucideIcons.mapPin,
+                            size: 18,
+                            color: AppColors.lime,
+                          ),
+                          const SizedBox(width: 12),
+                          Text(
+                            c,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              color: AppColors.fg,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (c == s.profile.city)
+                        const Icon(
+                          LucideIcons.circleCheck,
+                          size: 19,
+                          color: AppColors.lime,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
+          PgButton(
+            variant: PgButtonVariant.outline,
+            full: true,
+            icon: LucideIcons.navigation,
+            onPressed: () {
+              s.setProfile(s.profile.copyWith(city: 'Casablanca'));
+              Navigator.of(sheetCtx).pop();
+            },
+            child: const Text('Use my current location'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class ExploreTab extends StatefulWidget {
+  const ExploreTab({
+    super.key,
+    required this.ctx,
+    required this.filters,
+    required this.setFilters,
+  });
+
+  final PlayerCtx ctx;
+  final PlayerFilters filters;
+  final ValueChanged<PlayerFilters> setFilters;
+
+  @override
+  State<ExploreTab> createState() => _ExploreTabState();
+}
+
+class _ExploreTabState extends State<ExploreTab> {
+  String _view = 'list';
+  String? _selectedId;
+
+  List<Pitch> _apply(AppStore s, PlayerFilters x) {
+    return s.pitches
+        .where((p) => p.status == PitchStatus.published)
+        .where((p) =>
+            x.q.isEmpty ||
+            '${p.name} ${p.area} ${p.city}'
+                .toLowerCase()
+                .contains(x.q.toLowerCase()))
+        .where((p) => x.city == 'All' || p.city == x.city)
+        .where((p) =>
+            p.distance <= x.maxDistance &&
+            p.price <= x.maxPrice &&
+            p.rating >= x.minRating)
+        .where((p) => x.formats.isEmpty || x.formats.contains(p.format))
+        .where(
+            (p) => x.facilities.every((fc) => p.facilities.contains(fc)))
+        .where((p) =>
+            x.time == 'Any' ||
+            s.slotState(p.id, x.date, x.time) == SlotState.available)
+        .toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<AppStore>();
+    final f = widget.filters;
+    final results = _apply(s, f)
+      ..sort((a, b) => switch (f.sort) {
+            PlayerSort.price => a.price.compareTo(b.price),
+            PlayerSort.distance => a.distance.compareTo(b.distance),
+            PlayerSort.rating => b.rating.compareTo(a.rating),
+            PlayerSort.recommended => (b.rating * 10 - b.distance)
+                .compareTo(a.rating * 10 - a.distance),
+          });
+
+    final activeCount = (f.city != 'All' ? 1 : 0) +
+        (f.maxDistance < 20 ? 1 : 0) +
+        (f.maxPrice < 400 ? 1 : 0) +
+        f.formats.length +
+        (f.minRating > 0 ? 1 : 0) +
+        (f.time != 'Any' ? 1 : 0) +
+        f.facilities.length;
+
+    Pitch? sel;
+    for (final p in results) {
+      if (p.id == _selectedId) {
+        sel = p;
+        break;
+      }
+    }
+
+    final depsKey =
+        '${f.city}-${f.maxDistance}-${f.maxPrice}-${f.formats.length}-${f.minRating}-${f.date}-${f.time}-${f.facilities.length}-${f.sort.name}';
+
+    return Screen(
+      scrollable: _view == 'list',
+      children: [
+        PageTitle(
+          eyebrow: '${results.length} pitches · ${relDay(f.date)}',
+          title: 'Explore',
+          right: SizedBox(
+            width: 130,
+            child: Segmented<String>(
+              value: _view,
+              onChanged: (v) => setState(() => _view = v),
+              options: const [
+                SegmentedOption(
+                  value: 'list',
+                  label: Icon(LucideIcons.list, size: 16),
+                ),
+                SegmentedOption(
+                  value: 'map',
+                  label: Icon(LucideIcons.map, size: 16),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Row(
+            children: [
+              Expanded(
+                child: Field(
+                  icon: LucideIcons.search,
+                  placeholder: 'Pitch, area or city',
+                  value: f.q,
+                  onChanged: (v) => widget.setFilters(f.copyWith(q: v)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  GestureDetector(
+                    onTap: () => _openFilterSheet(context, s),
+                    child: Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: AppColors.surface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppColors.line),
+                      ),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        LucideIcons.slidersHorizontal,
+                        size: 19,
+                        color: AppColors.fg,
+                      ),
+                    ),
+                  ),
+                  if (activeCount > 0)
+                    Positioned(
+                      right: -6,
+                      top: -6,
+                      child: Container(
+                        width: 20,
+                        height: 20,
+                        decoration: BoxDecoration(
+                          color: AppColors.lime,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: AppColors.ink, width: 2),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          '$activeCount',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.ink,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 36,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            children: [
+              for (final c in ['All', ...cities]) ...[
+                PgChip(
+                  active: f.city == c,
+                  onTap: () => widget.setFilters(f.copyWith(city: c)),
+                  child: Text(c),
+                ),
+                const SizedBox(width: 8),
+              ],
+            ],
+          ),
+        ),
+        if (_view == 'list')
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: 30,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      const Center(
+                        child: Padding(
+                          padding: EdgeInsets.only(right: 8),
+                          child: Text(
+                            'Sort',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ),
+                      ),
+                      for (final sortOpt in PlayerSort.values)
+                        GestureDetector(
+                          onTap: () =>
+                              widget.setFilters(f.copyWith(sort: sortOpt)),
+                          child: Container(
+                            margin: const EdgeInsets.only(right: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: f.sort == sortOpt
+                                  ? Colors.white.withValues(alpha: 0.1)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            alignment: Alignment.center,
+                            child: Text(
+                              sortOpt == PlayerSort.price
+                                  ? 'Lowest price'
+                                  : sortOpt.name[0].toUpperCase() +
+                                      sortOpt.name.substring(1),
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: f.sort == sortOpt
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                                color: f.sort == sortOpt
+                                    ? AppColors.fg
+                                    : AppColors.muted,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                FakeLoadBuilder(
+                  depsKey: depsKey,
+                  durationMs: 420,
+                  builder: (_, loading) {
+                    if (loading) {
+                      return Column(
+                        children: const [
+                          PitchSkeleton(),
+                          SizedBox(height: 12),
+                          PitchSkeleton(),
+                          SizedBox(height: 12),
+                          PitchSkeleton(),
+                        ],
+                      );
+                    }
+                    if (results.isEmpty) {
+                      return EmptyState(
+                        icon: LucideIcons.search,
+                        title: 'No pitches match',
+                        body:
+                            'Try widening your distance, price or time filters.',
+                        action: 'Reset filters',
+                        onAction: () =>
+                            widget.setFilters(PlayerFilters.defaults()),
+                      );
+                    }
+                    return Column(
+                      children: [
+                        for (int i = 0; i < results.length; i++) ...[
+                          PitchCard(
+                            pitch: results[i],
+                            slotsLeft: s.availableCount(results[i].id, f.date),
+                            onOpen: () => widget.ctx.nav
+                                .push('pitch', {'id': results[i].id}),
+                          ),
+                          if (i < results.length - 1)
+                            const SizedBox(height: 12),
+                        ],
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ),
+          )
+        else
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: LayoutBuilder(
+                  builder: (_, c) => Stack(
+                    children: [
+                      const Positioned.fill(child: MiniMap(pins: [])),
+                      Positioned(
+                        left: c.maxWidth * 0.46 - 8,
+                        top: c.maxHeight * 0.52 - 8,
+                        child: Container(
+                          width: 16,
+                          height: 16,
+                          decoration: BoxDecoration(
+                            color: AppColors.sky,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: AppColors.ink, width: 3),
+                            boxShadow: [
+                              BoxShadow(
+                                color: AppColors.sky.withValues(alpha: 0.25),
+                                spreadRadius: 8,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      for (final p in results)
+                        Positioned(
+                          left: (c.maxWidth * (p.x / 100)) - 32,
+                          top: (c.maxHeight * (p.y / 100)) - 14,
+                          child: GestureDetector(
+                            onTap: () => setState(() => _selectedId = p.id),
+                            child: AnimatedScale(
+                              duration: const Duration(milliseconds: 160),
+                              scale: _selectedId == p.id ? 1.1 : 1.0,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _selectedId == p.id
+                                      ? AppColors.lime
+                                      : AppColors.fg,
+                                  borderRadius: BorderRadius.circular(999),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Colors.black45,
+                                      blurRadius: 8,
+                                      offset: Offset(0, 3),
+                                    ),
+                                  ],
+                                ),
+                                child: Text(
+                                  '${p.price} DH',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.ink,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      Positioned(
+                        left: 12,
+                        top: 12,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.ink.withValues(alpha: 0.8),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '${results.length} pitches in view',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                              color: AppColors.fg,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        right: 12,
+                        top: 12,
+                        child: GestureDetector(
+                          onTap: () => setState(
+                            () => _selectedId =
+                                results.isNotEmpty ? results.first.id : null,
+                          ),
+                          child: Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: AppColors.ink.withValues(alpha: 0.8),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            alignment: Alignment.center,
+                            child: const Icon(
+                              LucideIcons.navigation,
+                              size: 17,
+                              color: AppColors.lime,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (sel != null)
+                        Positioned(
+                          left: 12,
+                          right: 12,
+                          bottom: 12,
+                          child: PitchCard(
+                            variant: PitchCardVariant.row,
+                            pitch: sel,
+                            slotsLeft: s.availableCount(sel.id, f.date),
+                            onOpen: () => widget.ctx.nav
+                                .push('pitch', {'id': sel!.id}),
+                          ),
+                        )
+                      else
+                        const Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 16,
+                          child: Text(
+                            'Tap a price marker to preview a pitch',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  void _openFilterSheet(BuildContext context, AppStore s) {
+    var draft = widget.filters;
+    showPgSheet(
+      context: context,
+      title: 'Filters',
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (_, setSheetState) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _FilterGroup(
+              title: 'City',
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final c in ['All', ...cities])
+                    PgChip(
+                      active: draft.city == c,
+                      onTap: () =>
+                          setSheetState(() => draft = draft.copyWith(city: c)),
+                      child: Text(c),
+                    ),
+                ],
+              ),
+            ),
+            _FilterGroup(
+              title: 'Date & time',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  DateStrip(
+                    value: draft.date,
+                    days: 7,
+                    onChanged: (d) =>
+                        setSheetState(() => draft = draft.copyWith(date: d)),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final t in [
+                        'Any',
+                        '18:00',
+                        '19:00',
+                        '20:00',
+                        '21:00',
+                        '22:00',
+                      ])
+                        PgChip(
+                          active: draft.time == t,
+                          onTap: () => setSheetState(
+                            () => draft = draft.copyWith(time: t),
+                          ),
+                          child: Text(t),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            _FilterGroup(
+              title: 'Distance',
+              value: 'Up to ${draft.maxDistance.round()} km',
+              child: Slider(
+                min: 1,
+                max: 20,
+                activeColor: AppColors.lime,
+                value: draft.maxDistance,
+                onChanged: (v) => setSheetState(
+                  () => draft = draft.copyWith(maxDistance: v),
+                ),
+              ),
+            ),
+            _FilterGroup(
+              title: 'Price per hour',
+              value: 'Up to ${draft.maxPrice} DH',
+              child: Slider(
+                min: 150,
+                max: 400,
+                divisions: 25,
+                activeColor: AppColors.lime,
+                value: draft.maxPrice.toDouble(),
+                onChanged: (v) => setSheetState(
+                  () => draft = draft.copyWith(maxPrice: v.round()),
+                ),
+              ),
+            ),
+            _FilterGroup(
+              title: 'Pitch format',
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final fm in formats)
+                    PgChip(
+                      active: draft.formats.contains(fm),
+                      onTap: () => setSheetState(() {
+                        final list = draft.formats.contains(fm)
+                            ? draft.formats.where((x) => x != fm).toList()
+                            : [...draft.formats, fm];
+                        draft = draft.copyWith(formats: list);
+                      }),
+                      child: Text(fm.label),
+                    ),
+                ],
+              ),
+            ),
+            _FilterGroup(
+              title: 'Rating',
+              child: Wrap(
+                spacing: 8,
+                children: [
+                  for (final r in [0.0, 4.0, 4.5])
+                    PgChip(
+                      icon: r > 0 ? LucideIcons.star : null,
+                      active: draft.minRating == r,
+                      onTap: () => setSheetState(
+                        () => draft = draft.copyWith(minRating: r),
+                      ),
+                      child: Text(r > 0 ? '$r+' : 'Any'),
+                    ),
+                ],
+              ),
+            ),
+            _FilterGroup(
+              title: 'Facilities',
+              isLast: true,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final fc in facilities)
+                    PgChip(
+                      icon: facilityIcon[fc],
+                      active: draft.facilities.contains(fc),
+                      onTap: () => setSheetState(() {
+                        final list = draft.facilities.contains(fc)
+                            ? draft.facilities.where((x) => x != fc).toList()
+                            : [...draft.facilities, fc];
+                        draft = draft.copyWith(facilities: list);
+                      }),
+                      child: Text(fc),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                PgButton(
+                  variant: PgButtonVariant.secondary,
+                  onPressed: () =>
+                      setSheetState(() => draft = PlayerFilters.defaults()),
+                  child: const Text('Reset'),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: PgButton(
+                    full: true,
+                    onPressed: () {
+                      widget.setFilters(draft);
+                      Navigator.of(sheetCtx).pop();
+                    },
+                    child: Text('Show ${_apply(s, draft).length} pitches'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FilterGroup extends StatelessWidget {
+  const _FilterGroup({
+    required this.title,
+    this.value,
+    required this.child,
+    this.isLast = false,
+  });
+
+  final String title;
+  final String? value;
+  final Widget child;
+  final bool isLast;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      decoration: isLast
+          ? null
+          : const BoxDecoration(
+              border: Border(bottom: BorderSide(color: AppColors.line)),
+            ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.fg,
+                ),
+              ),
+              if (value != null)
+                Text(
+                  value!,
+                  style: const TextStyle(fontSize: 14, color: AppColors.lime),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          child,
+        ],
+      ),
+    );
+  }
+}
