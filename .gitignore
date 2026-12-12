@@ -48,8 +48,14 @@ app.*.map.json
 .widget_preview/
 
 # Environment files
+# Environment files and folders
 .env
-env/*.env
-!env/*.env.example
-supabase/functions/.env
+.env.*
 !.env.example
+
+env/
+!env/*.env.example
+
+**/.env
+**/.env.*
+**/env/
