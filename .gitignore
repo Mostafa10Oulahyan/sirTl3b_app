@@ -47,15 +47,13 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 
-# Environment files
-# Environment files and folders
+# Environment files (keep lib/core/env/ tracked!)
 .env
 .env.*
 !.env.example
-
-env/
-!env/*.env.example
-
 **/.env
 **/.env.*
-**/env/
+!**/.env.example
+
+/env/*.env
+!/env/*.env.example
