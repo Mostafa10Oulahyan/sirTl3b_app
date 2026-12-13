@@ -1,18 +1,31 @@
-# SIR TL3B (`sirtl3b_app`)
+# SIR TL3B — Flutter Application (`sirtl3b_app`)
 
-Flutter client for the **SIR TL3B** multi-tenant football pitch booking marketplace (Morocco — MAD, Africa/Casablanca, EN/FR/AR), including arrival **QR + PIN check-in**, **attendance no-show disputes**, **fair player reliability**, and **multi-tenant workspace switching**.
+Flutter mobile & web client for **SIR TL3B**, Morocco's multi-tenant football pitch booking marketplace (`MAD` · `Africa/Casablanca` · `EN / FR / AR`).
 
-## Environment configuration (`.env`)
+For complete architecture, Clerk + Twilio SMS OTP setup, Supabase PostgreSQL migrations, Edge Functions, and Firebase Cloud Messaging (FCM) instructions, see the root [**README.md**](../README.md).
 
-Configuration is split into feature-scoped `.env` files loaded by [`Env`](lib/core/env/env.dart) with safe defaults so the app runs offline with mock data out of the box. Copy the `*.env.example` files when setting up a new environment:
+## Quick Commands
 
-| File | Bundled in app | Purpose |
-|---|---|---|
-| `.env` | Yes | Core app flags (`APP_ENV`, `APP_NAME`, locale/timezone/currency defaults, `USE_MOCK_DATA`, `SHOW_ROLE_SWITCHER`). |
-| `env/supabase.env` | Yes | Supabase project URL, anon/publishable key, and Storage bucket names (`pitch-images`, `avatars`, `tenant-assets`). **Never** put `service_role` here. |
-| `env/auth.env` | Yes | Sign-in provider flags (Phone OTP, Email OTP, Google OAuth), client IDs, Edge Function names, OTP timing, and OAuth redirect URL. |
-| `env/maps.env` | Yes | Google Maps API key, default Casablanca map center, and default search radius. |
-| `env/booking.env` | Yes | Client UI defaults mirroring DB rules (slot interval, booking duration limits, hold duration, horizon days). |
-| `env/payments.env` | Yes | Online payment feature flag, provider name, public key, and return URL. |
-| `env/notifications.env` | Yes | Push notification feature flag and provider IDs (FCM / OneSignal). |
-| `supabase/functions/.env.example` | **No (server-only)** | Reference for Supabase Edge Functions (`SUPABASE_SERVICE_ROLE_KEY`, TextBee SMS credentials, `PAYMENT_WEBHOOK_SECRET`). Never ship in the Flutter app. |
+```bash
+# Copy public environment templates
+cp .env.example .env
+for f in env/*.env.example; do cp "$f" "${f%.example}"; done
+
+# Install dependencies
+flutter pub get
+
+# Static analysis & full test suite (mock Clerk & FCM; zero real SMS sent)
+dart analyze
+flutter test
+
+# Build Web or iOS Simulator
+flutter build web
+flutter build ios --simulator --debug
+```
+
+## Architecture Summary
+
+- **Authentication:** Clerk (`lib/core/auth/clerk_auth_service.dart`) — Email/Password, Email OTP, Google OAuth, and E.164 Phone OTP (`+212...` and international) with 2×2 contact verification gate (`emailVerified || phoneVerified`).
+- **SMS Delivery:** Twilio via Clerk's Svix-signed `sms.created` webhook (`supabase/functions/clerk-webhook/index.ts`).
+- **Database & Storage:** Supabase PostgreSQL + PostGIS with Clerk Third-Party Auth JWT forwarding (`lib/core/supabase/supabase_service.dart`) and safe additive migration (`supabase/migrations/20261213000100_clerk_twilio_fcm_architecture.sql`).
+- **Push Notifications ONLY:** Firebase Cloud Messaging (`lib/core/notifications/fcm_service.dart` + `supabase/functions/fcm-send/index.ts`).

@@ -36,6 +36,10 @@ dependencies:
   google_fonts: ^6.2.1
   lucide_icons_flutter: ^3.1.9
   intl: ^0.20.2
+  clerk_auth: ^0.0.18-beta
+  supabase_flutter: ^2.18.5
+  firebase_core: ^5.2.0
+  firebase_messaging: ^17.1.0
 
 dev_dependencies:
   flutter_test:

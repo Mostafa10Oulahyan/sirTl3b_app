@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "225965931424",
+    "project_id": "sirtl3b-app",
+    "storage_bucket": "sirtl3b-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:225965931424:android:e745d40aa02cca6fffc2c5",
+        "android_client_info": {
+          "package_name": "com.example.sirtl3b_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDTodPo5znTR3RlPB9TZFdv2loVdugPS7I"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

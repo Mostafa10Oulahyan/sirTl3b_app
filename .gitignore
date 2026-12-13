@@ -18,11 +18,6 @@ migrate_working_dir/
 *.iws
 .idea/
 
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
-
 # Flutter/Dart/Pub related
 **/doc/api/
 **/ios/Flutter/.last_build_id
@@ -47,7 +42,7 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 
-# Environment files (keep lib/core/env/ tracked!)
+# Environment & Secret files (keep lib/core/env/ and *.env.example tracked!)
 .env
 .env.*
 !.env.example
@@ -57,3 +52,13 @@ app.*.map.json
 
 /env/*.env
 !/env/*.env.example
+
+# Never commit Firebase service-account private keys or APNs .p8 signing keys
+*-firebase-adminsdk-*.json
+AuthKey_*.p8
+*.sql
+.sql
+*.db
+*.md
+node_modules/
+**/node_modules/

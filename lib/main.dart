@@ -1,24 +1,172 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'app.dart';
+import 'core/auth/clerk_auth_service.dart';
 import 'core/env/env.dart';
+import 'core/notifications/fcm_service.dart';
+import 'core/supabase/supabase_service.dart';
+import 'data/models.dart';
+import 'data/repositories/device_repository.dart';
+import 'data/repositories/profile_repository.dart';
 import 'state/app_store.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Env.load();
-  runApp(const PlaygroundRoot());
+
+  final clerkAuth = ClerkAuthService();
+  await clerkAuth.initialize();
+  await SupabaseService.initialize(clerkAuth: clerkAuth);
+
+  final profileRepo = createDefaultProfileRepository(clerkAuth: clerkAuth);
+  final deviceRepo = createDefaultDeviceRepository(
+    profileRepository: profileRepo,
+  );
+  final fcmService = FcmService(deviceRepository: deviceRepo);
+  await fcmService.initialize();
+
+  runApp(
+    PlaygroundRoot(
+      clerkAuth: clerkAuth,
+      profileRepository: profileRepo,
+      deviceRepository: deviceRepo,
+      fcmService: fcmService,
+    ),
+  );
 }
 
-class PlaygroundRoot extends StatelessWidget {
-  const PlaygroundRoot({super.key, this.store});
+class PlaygroundRoot extends StatefulWidget {
+  const PlaygroundRoot({
+    super.key,
+    this.store,
+    this.clerkAuth,
+    this.profileRepository,
+    this.deviceRepository,
+    this.fcmService,
+  });
 
   final AppStore? store;
+  final ClerkAuthService? clerkAuth;
+  final ProfileRepository? profileRepository;
+  final DeviceRepository? deviceRepository;
+  final FcmService? fcmService;
+
+  @override
+  State<PlaygroundRoot> createState() => _PlaygroundRootState();
+}
+
+class _PlaygroundRootState extends State<PlaygroundRoot> {
+  late final AppStore _store;
+  late final ClerkAuthService _clerkAuth;
+  late final ProfileRepository _profileRepo;
+  late final DeviceRepository _deviceRepo;
+  late final FcmService _fcmService;
+
+  late final bool _ownsStore;
+  late final bool _ownsClerk;
+  late final bool _ownsFcm;
+
+  @override
+  void initState() {
+    super.initState();
+    _ownsStore = widget.store == null;
+    _ownsClerk = widget.clerkAuth == null;
+    _ownsFcm = widget.fcmService == null;
+
+    _store = widget.store ?? AppStore();
+    _clerkAuth = widget.clerkAuth ?? ClerkAuthService();
+    _profileRepo = widget.profileRepository ??
+        createDefaultProfileRepository(clerkAuth: _clerkAuth);
+    _deviceRepo = widget.deviceRepository ??
+        createDefaultDeviceRepository(profileRepository: _profileRepo);
+    _fcmService = widget.fcmService ??
+        FcmService(deviceRepository: _deviceRepo);
+
+    _wireServices();
+  }
+
+  void _wireServices() {
+    _fcmService.onForegroundNotification = (payload) {
+      _store.toast('${payload.title}: ${payload.body}', ToastTone.info);
+    };
+
+    _fcmService.onNavigateFromNotificationTap = (targetRoute, payload) {
+      if (targetRoute == 'disputes') {
+        _store.go(Role.player, 'bookings');
+      } else if (targetRoute == 'workspaces') {
+        _store.go(Role.owner, 'dashboard');
+      } else {
+        _store.go(Role.player, targetRoute);
+      }
+    };
+
+    _clerkAuth.onAuthenticatedSync = (user) async {
+      try {
+        final synced = await _profileRepo.syncAuthenticatedClerkUser(
+          user,
+          locale: Env.defaultLocale,
+        );
+        _store.setProfile(
+          _store.profile.copyWith(
+            clerkUserId: user.clerkUserId,
+            username: synced.username ?? user.username,
+            avatarUrl: synced.avatarUrl ?? user.avatarUrl,
+            name: synced.displayName ?? user.displayName ?? _store.profile.name,
+            email: synced.email ?? user.email ?? _store.profile.email,
+            phone: synced.phoneNumber ?? user.phoneNumber ?? _store.profile.phone,
+            emailVerified: synced.emailVerified,
+            phoneVerified: synced.phoneVerified,
+          ),
+        );
+      } catch (_) {
+        _store.setProfile(
+          _store.profile.copyWith(
+            clerkUserId: user.clerkUserId,
+            username: user.username,
+            avatarUrl: user.avatarUrl,
+            name: user.displayName ?? _store.profile.name,
+            email: user.email ?? _store.profile.email,
+            phone: user.phoneNumber ?? _store.profile.phone,
+            emailVerified: user.emailVerified,
+            phoneVerified: user.phoneVerified,
+          ),
+        );
+      }
+
+      if (user.canAccessApp) {
+        try {
+          await _fcmService.bindAuthenticatedUser(user);
+        } catch (_) {
+          // Push permission denial or simulator unavailability must never block sign-in.
+        }
+      }
+    };
+
+    _clerkAuth.onBeforeSignOut = (user) async {
+      try {
+        await _fcmService.unbindOnSignOut(user);
+      } catch (_) {}
+    };
+  }
+
+  @override
+  void dispose() {
+    if (_ownsFcm) _fcmService.dispose();
+    if (_ownsClerk) _clerkAuth.dispose();
+    if (_ownsStore) _store.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return ChangeNotifierProvider<AppStore>(
-      create: (_) => store ?? AppStore(),
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider<AppStore>.value(value: _store),
+        ChangeNotifierProvider<ClerkAuthService>.value(value: _clerkAuth),
+        Provider<ProfileRepository>.value(value: _profileRepo),
+        Provider<DeviceRepository>.value(value: _deviceRepo),
+        ChangeNotifierProvider<FcmService>.value(value: _fcmService),
+      ],
       child: const PlaygroundApp(),
     );
   }

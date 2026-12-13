@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
+import '../../core/auth/clerk_auth_service.dart';
+import '../../core/env/env.dart';
 import '../../core/theme/tokens.dart';
 import '../../data/models.dart';
 import '../../data/seed.dart';
@@ -103,10 +105,10 @@ class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
                 ),
               ),
             ),
-            Center(
+            const Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                children: const [
+                children: [
                   SecondaryLogo(height: 152),
                   SizedBox(height: 12),
                   Text(
@@ -364,7 +366,7 @@ class _OnboardingState extends State<_Onboarding> {
   }
 }
 
-enum _AuthMode { signin, signup, otp, forgot, sent }
+enum _AuthMode { signin, signup, verifyGate, otpPhone, otpEmail, forgot, sent }
 
 class _Auth extends StatefulWidget {
   const _Auth();
@@ -376,7 +378,7 @@ class _Auth extends StatefulWidget {
 class _AuthState extends State<_Auth> {
   _AuthMode _mode = _AuthMode.signin;
   String _method = 'phone';
-  String _phone = '661 23 45 78';
+  String _phone = '+212 661 23 45 78';
   late String _email;
   String _pw = 'playground24';
   bool _showPw = false;
@@ -385,6 +387,8 @@ class _AuthState extends State<_Auth> {
   String _otp = '';
   bool _loading = false;
   String _err = '';
+  int _resendCooldown = 0;
+  Timer? _cooldownTimer;
   final _otpCtrl = TextEditingController();
 
   @override
@@ -395,26 +399,223 @@ class _AuthState extends State<_Auth> {
 
   @override
   void dispose() {
+    _cooldownTimer?.cancel();
     _otpCtrl.dispose();
     super.dispose();
   }
 
-  bool get _phoneOk => _phone.replaceAll(RegExp(r'\D'), '').length == 9;
+  String? get _normalizedPhone => ClerkPhoneValidator.normalizeE164(
+        _phone,
+        defaultCountryCode: Env.defaultPhoneCountryCode,
+      );
 
-  void _wait(VoidCallback fn) {
-    setState(() => _loading = true);
-    Timer(const Duration(milliseconds: 850), () {
-      if (!mounted) return;
-      setState(() => _loading = false);
-      fn();
+  bool get _phoneOk => _normalizedPhone != null;
+
+  void _startResendCooldown([int? seconds]) {
+    _cooldownTimer?.cancel();
+    setState(() => _resendCooldown = seconds ?? Env.otpResendSeconds);
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_resendCooldown <= 1) {
+        t.cancel();
+        setState(() => _resendCooldown = 0);
+      } else {
+        setState(() => _resendCooldown -= 1);
+      }
     });
   }
 
-  void _finish() {
+  void _completeIfAccessAllowed(ClerkAuthUser user) {
     final s = context.read<AppStore>();
+    if (!user.canAccessApp) {
+      // Enforce 2x2 Account Access Policy: at least Email OR Phone must be verified!
+      setState(() {
+        _err = '';
+        _otp = '';
+        _otpCtrl.clear();
+        _mode = _AuthMode.verifyGate;
+      });
+      return;
+    }
+
+    s.setProfile(
+      s.profile.copyWith(
+        clerkUserId: user.clerkUserId,
+        name: user.displayName ?? (_name.trim().isNotEmpty ? _name.trim() : s.profile.name),
+        email: user.email ?? s.profile.email,
+        phone: user.phoneNumber ?? s.profile.phone,
+        emailVerified: user.emailVerified,
+        phoneVerified: user.phoneVerified,
+        city: _city,
+      ),
+    );
     s.setFlag(playerAuthed: true);
-    final first = _name.trim().split(' ').first;
-    s.toast('Welcome${_name.trim().isNotEmpty ? ', $first' : ' back, Youssef'}');
+    final first = (user.displayName ?? s.profile.name).trim().split(' ').first;
+    s.toast('Welcome, $first');
+  }
+
+  Future<void> _handleSendPhoneOtp() async {
+    final clerkAuth = context.read<ClerkAuthService>();
+    final e164 = _normalizedPhone;
+    if (e164 == null) {
+      setState(() {
+        _err = 'Enter a valid E.164 phone number (e.g. +212 661 23 45 78).';
+      });
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _err = '';
+    });
+    try {
+      await clerkAuth.requestPhoneOtp(phoneNumber: e164);
+      if (!mounted) return;
+      _otpCtrl.clear();
+      _startResendCooldown();
+      setState(() {
+        _otp = '';
+        _mode = _AuthMode.otpPhone;
+      });
+    } on ClerkAuthException catch (e) {
+      if (!mounted) return;
+      if (e.retryAfterSeconds != null) {
+        _startResendCooldown(e.retryAfterSeconds);
+      }
+      setState(() => _err = e.message);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _handleSendEmailOtp() async {
+    final clerkAuth = context.read<ClerkAuthService>();
+    setState(() {
+      _loading = true;
+      _err = '';
+    });
+    try {
+      await clerkAuth.requestEmailVerification(email: _email.trim());
+      if (!mounted) return;
+      _otpCtrl.clear();
+      _startResendCooldown();
+      setState(() {
+        _otp = '';
+        _mode = _AuthMode.otpEmail;
+      });
+    } on ClerkAuthException catch (e) {
+      if (!mounted) return;
+      if (e.retryAfterSeconds != null) {
+        _startResendCooldown(e.retryAfterSeconds);
+      }
+      setState(() => _err = e.message);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _handleVerifyOtp({required bool isPhone}) async {
+    if (_otp.length != Env.otpLength) {
+      setState(() => _err = 'Enter all ${Env.otpLength} digits of the code.');
+      return;
+    }
+
+    final clerkAuth = context.read<ClerkAuthService>();
+    setState(() {
+      _loading = true;
+      _err = '';
+    });
+    try {
+      final user = isPhone
+          ? await clerkAuth.verifyPhoneOtp(
+              phoneNumber: _normalizedPhone ?? _phone,
+              code: _otp,
+            )
+          : await clerkAuth.verifyEmailOtp(
+              code: _otp,
+              email: _email.trim(),
+            );
+      if (!mounted) return;
+      _completeIfAccessAllowed(user);
+    } on ClerkAuthException catch (e) {
+      if (!mounted) return;
+      setState(() => _err = e.message);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _handlePrimarySubmit() async {
+    final s = context.read<AppStore>();
+    final clerkAuth = context.read<ClerkAuthService>();
+    final signup = _mode == _AuthMode.signup;
+
+    if (!signup && _method == 'phone') {
+      await _handleSendPhoneOtp();
+      return;
+    }
+
+    if (signup) {
+      if (_name.trim().length < 2) {
+        s.toast('Please enter your full name', ToastTone.error);
+        return;
+      }
+      if (_phone.trim().isNotEmpty && !_phoneOk) {
+        setState(() {
+          _err = 'Enter a valid international E.164 phone number (e.g. +212612345678).';
+        });
+        return;
+      }
+    }
+
+    setState(() {
+      _loading = true;
+      _err = '';
+    });
+    try {
+      final user = signup
+          ? await clerkAuth.registerWithEmailPassword(
+              email: _email.trim(),
+              password: _pw,
+              displayName: _name.trim(),
+              phoneNumber: _phone.trim().isEmpty ? null : _normalizedPhone,
+            )
+          : await clerkAuth.signInWithEmailPassword(
+              email: _email.trim(),
+              password: _pw,
+            );
+      if (!mounted) return;
+      _completeIfAccessAllowed(user);
+    } on ClerkAuthException catch (e) {
+      if (!mounted) return;
+      setState(() => _err = e.message);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _handleGoogleSignIn() async {
+    final clerkAuth = context.read<ClerkAuthService>();
+    setState(() {
+      _loading = true;
+      _err = '';
+    });
+    try {
+      final user = await clerkAuth.signInWithGoogle(
+        mockEmail: _email.trim().isNotEmpty ? _email.trim() : null,
+        mockDisplayName: _name.trim().isNotEmpty ? _name.trim() : null,
+      );
+      if (!mounted) return;
+      _completeIfAccessAllowed(user);
+    } on ClerkAuthException catch (e) {
+      if (!mounted) return;
+      setState(() => _err = e.message);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   Widget _header(String title, String sub, {VoidCallback? back}) {
@@ -462,15 +663,127 @@ class _AuthState extends State<_Auth> {
 
   @override
   Widget build(BuildContext context) {
-    final s = context.read<AppStore>();
+    final clerkAuth = context.watch<ClerkAuthService>();
 
-    if (_mode == _AuthMode.otp) {
+    if (_mode == _AuthMode.verifyGate) {
+      final u = clerkAuth.user;
       return Screen(
         children: [
           _header(
-            'Verify your number',
-            'Enter the 6-digit code sent to +212 $_phone',
-            back: () => setState(() => _mode = _AuthMode.signin),
+            'Verify a contact method',
+            'Verify either your email address or your phone number (via Clerk + Twilio SMS) to unlock SIR TL3B.',
+            back: () async {
+              await clerkAuth.signOut();
+              if (!mounted) return;
+              setState(() => _mode = _AuthMode.signin);
+            },
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                PgCard(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(
+                            LucideIcons.shieldAlert,
+                            size: 18,
+                            color: AppColors.lime,
+                          ),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Account verification required',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.fg,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Email (${u?.email ?? _email}) and phone (${u?.phoneNumber ?? _normalizedPhone ?? 'not added'}) are currently unverified. Verify at least one to continue.',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          height: 1.45,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+                if (Env.authEmailOtpEnabled) ...[
+                  PgButton(
+                    full: true,
+                    size: PgButtonSize.lg,
+                    icon: LucideIcons.mailCheck,
+                    loading: _loading,
+                    onPressed: _handleSendEmailOtp,
+                    child: Text('Send email code to ${u?.email ?? _email}'),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                if (Env.authPhoneOtpEnabled) ...[
+                  Field(
+                    label: 'Phone number (international E.164)',
+                    icon: LucideIcons.smartphone,
+                    placeholder: '+212 661 23 45 78',
+                    value: _phone,
+                    onChanged: (v) => setState(() {
+                      _phone = v;
+                      _err = '';
+                    }),
+                  ),
+                  const SizedBox(height: 12),
+                  PgButton(
+                    full: true,
+                    variant: PgButtonVariant.secondary,
+                    size: PgButtonSize.lg,
+                    icon: LucideIcons.messageSquareCode,
+                    loading: _loading,
+                    onPressed: _handleSendPhoneOtp,
+                    child: const Text('Send SMS OTP via Clerk + Twilio'),
+                  ),
+                ],
+                if (_err.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    _err,
+                    style: const TextStyle(fontSize: 13, color: AppColors.bad),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (_mode == _AuthMode.otpPhone || _mode == _AuthMode.otpEmail) {
+      final isPhone = _mode == _AuthMode.otpPhone;
+      final targetLabel =
+          isPhone ? (_normalizedPhone ?? _phone) : _email.trim();
+      final codeLen = Env.otpLength;
+
+      return Screen(
+        children: [
+          _header(
+            isPhone ? 'Verify your phone' : 'Verify your email',
+            'Enter the $codeLen-digit Clerk verification code sent to $targetLabel',
+            back: () => setState(
+              () => _mode = clerkAuth.isSignedIn && !clerkAuth.canAccessProtectedApp
+                  ? _AuthMode.verifyGate
+                  : _AuthMode.signin,
+            ),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -481,11 +794,13 @@ class _AuthState extends State<_Auth> {
                   children: [
                     Row(
                       children: [
-                        for (int i = 0; i < 6; i++)
+                        for (int i = 0; i < codeLen; i++)
                           Expanded(
                             child: Container(
                               height: 56,
-                              margin: EdgeInsets.only(right: i < 5 ? 8 : 0),
+                              margin: EdgeInsets.only(
+                                right: i < codeLen - 1 ? 8 : 0,
+                              ),
                               decoration: BoxDecoration(
                                 color: AppColors.surface,
                                 borderRadius: BorderRadius.circular(12),
@@ -514,7 +829,7 @@ class _AuthState extends State<_Auth> {
                         child: TextField(
                           controller: _otpCtrl,
                           keyboardType: TextInputType.number,
-                          maxLength: 6,
+                          maxLength: codeLen,
                           autofocus: true,
                           onChanged: (v) {
                             final digits = v.replaceAll(RegExp(r'\D'), '');
@@ -536,60 +851,74 @@ class _AuthState extends State<_Auth> {
                   ),
                 ],
                 const SizedBox(height: 16),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: GestureDetector(
-                    onTap: () {
-                      _otpCtrl.text = '482913';
-                      setState(() {
-                        _otp = '482913';
-                        _err = '';
-                      });
-                    },
-                    child: RichText(
-                      text: const TextSpan(
-                        style: TextStyle(fontSize: 14, color: AppColors.muted),
-                        children: [
-                          TextSpan(text: 'Didn’t get it? '),
-                          TextSpan(
-                            text: 'Use demo code',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w500,
-                              color: AppColors.lime,
-                            ),
-                          ),
-                        ],
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    GestureDetector(
+                      onTap: _resendCooldown > 0 || _loading
+                          ? null
+                          : () => isPhone
+                              ? _handleSendPhoneOtp()
+                              : _handleSendEmailOtp(),
+                      child: Text(
+                        _resendCooldown > 0
+                            ? 'Resend available in ${_resendCooldown}s'
+                            : 'Resend code',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: _resendCooldown > 0
+                              ? AppColors.muted
+                              : AppColors.lime,
+                        ),
                       ),
                     ),
-                  ),
+                    if (!clerkAuth.isLiveClerkConfigured)
+                      GestureDetector(
+                        onTap: () {
+                          _otpCtrl.text = '482913';
+                          setState(() {
+                            _otp = '482913';
+                            _err = '';
+                          });
+                        },
+                        child: const Text(
+                          'Use dev test code',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.lime,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
                 const SizedBox(height: 32),
                 PgButton(
                   full: true,
                   size: PgButtonSize.lg,
                   loading: _loading,
-                  onPressed: () {
-                    if (_otp.length == 6) {
-                      _wait(_finish);
-                    } else {
-                      setState(() => _err = 'Enter all 6 digits of the code.');
-                    }
-                  },
+                  onPressed: () => _handleVerifyOtp(isPhone: isPhone),
                   child: const Text('Verify & continue'),
                 ),
                 const SizedBox(height: 16),
-                const Row(
+                Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(
+                    const Icon(
                       LucideIcons.shieldCheck,
                       size: 14,
                       color: AppColors.muted,
                     ),
-                    SizedBox(width: 6),
+                    const SizedBox(width: 6),
                     Text(
-                      'Your number is only shared with venues you book.',
-                      style: TextStyle(fontSize: 12, color: AppColors.muted),
+                      isPhone
+                          ? 'Secured by Clerk · SMS delivered via Twilio'
+                          : 'Secured by Clerk identity verification',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.muted,
+                      ),
                     ),
                   ],
                 ),
@@ -607,8 +936,8 @@ class _AuthState extends State<_Auth> {
           _header(
             isSent ? 'Check your inbox' : 'Reset password',
             isSent
-                ? 'We sent a reset link to $_email.'
-                : 'Enter your email and we’ll send you a secure reset link.',
+                ? 'Clerk sent a password recovery code to $_email.'
+                : 'Enter your email and Clerk will send a secure reset code.',
             back: () => setState(() => _mode = _AuthMode.signin),
           ),
           Padding(
@@ -621,7 +950,7 @@ class _AuthState extends State<_Auth> {
                         const SuccessMark(size: 64),
                         const SizedBox(height: 20),
                         const Text(
-                          'The link expires in 30 minutes.',
+                          'The recovery code expires in 15 minutes.',
                           style: TextStyle(fontSize: 14, color: AppColors.muted),
                         ),
                         const SizedBox(height: 20),
@@ -647,9 +976,8 @@ class _AuthState extends State<_Auth> {
                         full: true,
                         size: PgButtonSize.lg,
                         loading: _loading,
-                        onPressed: () =>
-                            _wait(() => setState(() => _mode = _AuthMode.sent)),
-                        child: const Text('Send reset link'),
+                        onPressed: () => setState(() => _mode = _AuthMode.sent),
+                        child: const Text('Send reset code'),
                       ),
                     ],
                   ),
@@ -664,8 +992,8 @@ class _AuthState extends State<_Auth> {
         _header(
           signup ? 'Create your account' : 'Welcome back',
           signup
-              ? 'One account to play — and to run your own pitch.'
-              : 'Sign in to book your next match.',
+              ? 'One Clerk identity to play — and to run your own pitch.'
+              : 'Sign in with Clerk to book your next match.',
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
@@ -675,30 +1003,35 @@ class _AuthState extends State<_Auth> {
               if (!signup) ...[
                 Segmented<String>(
                   value: _method,
-                  onChanged: (v) => setState(() => _method = v),
-                  options: const [
-                    SegmentedOption(
-                      value: 'phone',
-                      label: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(LucideIcons.smartphone, size: 15),
-                          SizedBox(width: 6),
-                          Text('Phone'),
-                        ],
+                  onChanged: (v) => setState(() {
+                    _method = v;
+                    _err = '';
+                  }),
+                  options: [
+                    if (Env.authPhoneOtpEnabled)
+                      const SegmentedOption(
+                        value: 'phone',
+                        label: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(LucideIcons.smartphone, size: 15),
+                            SizedBox(width: 6),
+                            Text('Phone OTP'),
+                          ],
+                        ),
                       ),
-                    ),
-                    SegmentedOption(
-                      value: 'email',
-                      label: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(LucideIcons.mail, size: 15),
-                          SizedBox(width: 6),
-                          Text('Email'),
-                        ],
+                    if (Env.authEmailPasswordEnabled)
+                      const SegmentedOption(
+                        value: 'email',
+                        label: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(LucideIcons.mail, size: 15),
+                            SizedBox(width: 6),
+                            Text('Email'),
+                          ],
+                        ),
                       ),
-                    ),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -714,101 +1047,19 @@ class _AuthState extends State<_Auth> {
                 const SizedBox(height: 16),
               ],
               if (signup || _method == 'phone') ...[
-                Text(
-                  'Phone number',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.fg.withValues(alpha: 0.85),
-                  ),
+                Field(
+                  label: signup
+                      ? 'Phone number (optional · E.164, e.g. +212612345678)'
+                      : 'Phone number (E.164 · Morocco +212 or international)',
+                  icon: LucideIcons.smartphone,
+                  keyboardType: TextInputType.phone,
+                  placeholder: '+212 661 23 45 78',
+                  value: _phone,
+                  onChanged: (v) => setState(() {
+                    _phone = v;
+                    _err = '';
+                  }),
                 ),
-                const SizedBox(height: 6),
-                Container(
-                  height: 48,
-                  decoration: BoxDecoration(
-                    color: AppColors.ink,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: _err.isNotEmpty && !_phoneOk
-                          ? AppColors.bad.withValues(alpha: 0.6)
-                          : AppColors.line,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        height: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        decoration: const BoxDecoration(
-                          border: Border(
-                            right: BorderSide(color: AppColors.line),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFC1272D),
-                                borderRadius: BorderRadius.circular(3),
-                              ),
-                              child: const Text(
-                                'MA',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            const Text(
-                              '+212',
-                              style: TextStyle(
-                                fontSize: 15,
-                                color: AppColors.fg,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Expanded(
-                        child: TextFormField(
-                          initialValue: _phone,
-                          keyboardType: TextInputType.phone,
-                          onChanged: (v) => setState(() {
-                            _phone = v;
-                            _err = '';
-                          }),
-                          style: const TextStyle(
-                            fontSize: 15,
-                            color: AppColors.fg,
-                          ),
-                          decoration: InputDecoration(
-                            hintText: '6XX XX XX XX',
-                            hintStyle: TextStyle(
-                              fontSize: 15,
-                              color: AppColors.muted.withValues(alpha: 0.7),
-                            ),
-                            border: InputBorder.none,
-                            contentPadding:
-                                const EdgeInsets.symmetric(horizontal: 12),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (_err.isNotEmpty && !_phoneOk) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    _err,
-                    style: const TextStyle(fontSize: 12, color: AppColors.bad),
-                  ),
-                ],
                 const SizedBox(height: 16),
               ],
               if (signup || _method == 'email') ...[
@@ -817,7 +1068,10 @@ class _AuthState extends State<_Auth> {
                   icon: LucideIcons.mail,
                   keyboardType: TextInputType.emailAddress,
                   value: _email,
-                  onChanged: (v) => setState(() => _email = v),
+                  onChanged: (v) => setState(() {
+                    _email = v;
+                    _err = '';
+                  }),
                 ),
                 const SizedBox(height: 16),
                 Text(
@@ -849,7 +1103,10 @@ class _AuthState extends State<_Auth> {
                         child: TextFormField(
                           initialValue: _pw,
                           obscureText: !_showPw,
-                          onChanged: (v) => setState(() => _pw = v),
+                          onChanged: (v) => setState(() {
+                            _pw = v;
+                            _err = '';
+                          }),
                           style: const TextStyle(
                             fontSize: 15,
                             color: AppColors.fg,
@@ -899,88 +1156,62 @@ class _AuthState extends State<_Auth> {
                 ),
                 const SizedBox(height: 16),
               ],
+              if (_err.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    _err,
+                    style: const TextStyle(fontSize: 13, color: AppColors.bad),
+                  ),
+                ),
+              ],
               PgButton(
                 full: true,
                 size: PgButtonSize.lg,
                 loading: _loading,
-                onPressed: () {
-                  if ((signup || _method == 'phone') && !_phoneOk) {
-                    setState(
-                      () => _err =
-                          'Enter a valid Moroccan mobile number (9 digits).',
-                    );
-                    return;
-                  }
-                  if (signup && _name.trim().length < 3) {
-                    s.toast('Please enter your full name', ToastTone.error);
-                    return;
-                  }
-                  if (signup) {
-                    s.setProfile(
-                      s.profile.copyWith(name: _name.trim(), city: _city),
-                    );
-                  }
-                  _wait(
-                    () => (signup || _method == 'phone')
-                        ? setState(() => _mode = _AuthMode.otp)
-                        : _finish(),
-                  );
-                },
+                onPressed: _handlePrimarySubmit,
                 child: Text(
                   signup
                       ? 'Create account'
                       : _method == 'phone'
-                          ? 'Send verification code'
+                          ? 'Send SMS OTP'
                           : 'Sign in',
                 ),
               ),
-              const SizedBox(height: 16),
-              const Row(
-                children: [
-                  Expanded(child: Divider(color: AppColors.line)),
-                  Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 12),
-                    child: Text(
-                      'or',
-                      style: TextStyle(fontSize: 12, color: AppColors.muted),
-                    ),
-                  ),
-                  Expanded(child: Divider(color: AppColors.line)),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: PgButton(
-                      full: true,
-                      variant: PgButtonVariant.secondary,
-                      onPressed: () => _wait(_finish),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'G',
-                            style: TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          SizedBox(width: 8),
-                          Text('Google'),
-                        ],
+              if (Env.authGoogleEnabled) ...[
+                const SizedBox(height: 16),
+                const Row(
+                  children: [
+                    Expanded(child: Divider(color: AppColors.line)),
+                    Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 12),
+                      child: Text(
+                        'or continue with',
+                        style: TextStyle(fontSize: 12, color: AppColors.muted),
                       ),
                     ),
+                    Expanded(child: Divider(color: AppColors.line)),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                PgButton(
+                  full: true,
+                  variant: PgButtonVariant.secondary,
+                  loading: _loading,
+                  onPressed: _handleGoogleSignIn,
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'G',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      SizedBox(width: 8),
+                      Text('Continue with Google'),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: PgButton(
-                      full: true,
-                      variant: PgButtonVariant.secondary,
-                      icon: LucideIcons.smartphone,
-                      onPressed: () => _wait(_finish),
-                      child: const Text('Apple'),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
               const SizedBox(height: 20),
               Center(
                 child: GestureDetector(

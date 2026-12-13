@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
+import '../../core/auth/clerk_auth_service.dart';
 import '../../core/theme/tokens.dart';
 import '../../core/utils/format.dart';
 import '../../data/models.dart';
@@ -285,6 +286,101 @@ class ProfileTab extends StatelessWidget {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: s.profile.emailVerified
+                              ? AppColors.lime.withValues(alpha: 0.12)
+                              : AppColors.surface,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: s.profile.emailVerified
+                                ? AppColors.lime.withValues(alpha: 0.35)
+                                : AppColors.line,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              s.profile.emailVerified
+                                  ? LucideIcons.mailCheck
+                                  : LucideIcons.mail,
+                              size: 12,
+                              color: s.profile.emailVerified
+                                  ? AppColors.lime
+                                  : AppColors.muted,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              s.profile.emailVerified
+                                  ? 'Email verified'
+                                  : 'Email unverified',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: s.profile.emailVerified
+                                    ? AppColors.lime
+                                    : AppColors.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: s.profile.phoneVerified
+                              ? AppColors.lime.withValues(alpha: 0.12)
+                              : AppColors.surface,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: s.profile.phoneVerified
+                                ? AppColors.lime.withValues(alpha: 0.35)
+                                : AppColors.line,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              s.profile.phoneVerified
+                                  ? LucideIcons.shieldCheck
+                                  : LucideIcons.smartphone,
+                              size: 12,
+                              color: s.profile.phoneVerified
+                                  ? AppColors.lime
+                                  : AppColors.muted,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              s.profile.phoneVerified
+                                  ? 'Phone verified'
+                                  : 'Phone unverified',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: s.profile.phoneVerified
+                                    ? AppColors.lime
+                                    : AppColors.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -457,10 +553,13 @@ class ProfileTab extends StatelessWidget {
                       context: context,
                       title: 'Sign out?',
                       body:
-                          'You can sign back in anytime with your phone number.',
+                          'You can sign back in anytime with Clerk (email, Google, or SMS OTP).',
                       confirmLabel: 'Sign out',
                       tone: PgButtonVariant.danger,
-                      onConfirm: () => s.setFlag(playerAuthed: false),
+                      onConfirm: () async {
+                        await context.read<ClerkAuthService>().signOut();
+                        s.setFlag(playerAuthed: false);
+                      },
                     ),
                   ),
                 ],

@@ -568,33 +568,55 @@ class NavRequest {
 
 class PlayerProfile {
   final String id;
+  final String? clerkUserId;
+  final String? username;
+  final String? avatarUrl;
   final String name;
   final String phone;
   final String email;
+  final bool emailVerified;
+  final bool phoneVerified;
   final String city;
   final String position;
 
   const PlayerProfile({
     required this.id,
+    this.clerkUserId,
+    this.username,
+    this.avatarUrl,
     required this.name,
     required this.phone,
     required this.email,
+    this.emailVerified = true,
+    this.phoneVerified = true,
     required this.city,
     required this.position,
   });
 
+  bool get canAccessApp => emailVerified || phoneVerified;
+
   PlayerProfile copyWith({
+    String? clerkUserId,
+    String? username,
+    String? avatarUrl,
     String? name,
     String? phone,
     String? email,
+    bool? emailVerified,
+    bool? phoneVerified,
     String? city,
     String? position,
   }) {
     return PlayerProfile(
       id: id,
+      clerkUserId: clerkUserId ?? this.clerkUserId,
+      username: username ?? this.username,
+      avatarUrl: avatarUrl ?? this.avatarUrl,
       name: name ?? this.name,
       phone: phone ?? this.phone,
       email: email ?? this.email,
+      emailVerified: emailVerified ?? this.emailVerified,
+      phoneVerified: phoneVerified ?? this.phoneVerified,
       city: city ?? this.city,
       position: position ?? this.position,
     );
