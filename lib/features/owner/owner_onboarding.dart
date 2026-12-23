@@ -25,7 +25,6 @@ class _OwnerOnboardingState extends State<OwnerOnboarding> {
   String _type = 'Sports complex';
   String _count = '2';
   late String _owner;
-  late String _phone;
   late String _email;
   String _cin = '';
   String _city = 'Casablanca';
@@ -42,7 +41,6 @@ class _OwnerOnboardingState extends State<OwnerOnboarding> {
     super.initState();
     final p = context.read<AppStore>().profile;
     _owner = p.name;
-    _phone = p.phone;
     _email = p.email;
   }
 
@@ -81,7 +79,7 @@ class _OwnerOnboardingState extends State<OwnerOnboarding> {
       name: _name.trim().isNotEmpty ? _name.trim() : b.name,
       city: _city,
       address: _address.trim().isNotEmpty ? _address.trim() : b.address,
-      phone: _phone,
+      email: _email.trim().isNotEmpty ? _email.trim() : b.email,
     ));
     s.setPlan(_planSel.id, _planSel.billing);
     s.setFlag(ownerOnboarded: true);
@@ -238,7 +236,7 @@ class _OwnerOnboardingState extends State<OwnerOnboarding> {
           child: PgButton(
             full: true,
             size: PgButtonSize.lg,
-            onPressed: (_owner.isEmpty || _phone.isEmpty)
+            onPressed: (_owner.isEmpty || _email.isEmpty)
                 ? null
                 : () => setState(() => _phase = _OnbPhase.setup),
             child: const Text('Continue'),
@@ -267,17 +265,11 @@ class _OwnerOnboardingState extends State<OwnerOnboarding> {
                 ),
                 const SizedBox(height: 16),
                 Field(
-                  label: 'Mobile number',
-                  icon: LucideIcons.phone,
-                  value: _phone,
-                  onChanged: (v) => setState(() => _phone = v),
-                  hint: 'Booking alerts are sent by SMS to this number.',
-                ),
-                const SizedBox(height: 16),
-                Field(
                   label: 'Business email',
+                  icon: LucideIcons.mail,
                   value: _email,
                   onChanged: (v) => setState(() => _email = v),
+                  hint: 'Booking alerts are sent via email and push notifications.',
                 ),
                 const SizedBox(height: 16),
                 Field(
@@ -442,10 +434,10 @@ class _OwnerOnboardingState extends State<OwnerOnboarding> {
                   ),
                   const SizedBox(height: 16),
                   Field(
-                    label: 'Business phone',
-                    icon: LucideIcons.phone,
-                    value: _phone,
-                    onChanged: (v) => setState(() => _phone = v),
+                    label: 'Business email',
+                    icon: LucideIcons.mail,
+                    value: _email,
+                    onChanged: (v) => setState(() => _email = v),
                   ),
                   const SizedBox(height: 16),
                   const Field(

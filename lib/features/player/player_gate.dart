@@ -5,7 +5,6 @@ import 'package:provider/provider.dart';
 import '../../core/auth/clerk_auth_service.dart';
 import '../../core/env/env.dart';
 import '../../core/theme/tokens.dart';
-import '../../data/models.dart';
 import '../../data/seed.dart';
 import '../../state/app_store.dart';
 import '../../widgets/ui.dart';
@@ -26,6 +25,11 @@ class _PlayerGateState extends State<PlayerGate> {
   @override
   void initState() {
     super.initState();
+    final clerkAuth = context.read<ClerkAuthService>();
+    if (clerkAuth.returnedFromOAuthRedirect) {
+      _phase = _GatePhase.auth;
+      return;
+    }
     _timer = Timer(const Duration(milliseconds: 1900), () {
       if (mounted && _phase == _GatePhase.splash) {
         setState(() => _phase = _GatePhase.onboarding);
@@ -63,6 +67,8 @@ class _Splash extends StatefulWidget {
 
 class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
   late final AnimationController _barCtrl;
+  late final Animation<double> _logoScale;
+  late final Animation<double> _logoFade;
 
   @override
   void initState() {
@@ -71,6 +77,18 @@ class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
       vsync: this,
       duration: const Duration(milliseconds: 1800),
     )..forward();
+    _logoScale = Tween<double>(begin: 0.92, end: 1.0).animate(
+      CurvedAnimation(
+        parent: _barCtrl,
+        curve: const Interval(0.0, 0.55, curve: Curves.easeOutCubic),
+      ),
+    );
+    _logoFade = Tween<double>(begin: 0.0, end: 1.0).animate(
+      CurvedAnimation(
+        parent: _barCtrl,
+        curve: const Interval(0.0, 0.45, curve: Curves.easeOut),
+      ),
+    );
   }
 
   @override
@@ -89,55 +107,94 @@ class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
           fit: StackFit.expand,
           children: [
             Opacity(
-              opacity: 0.35,
+              opacity: 0.28,
               child: Image.asset(AppImages.ball, fit: BoxFit.cover),
             ),
-            Container(
+            // Stadium floodlight radial glow
+            DecoratedBox(
               decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
+                gradient: RadialGradient(
+                  center: const Alignment(0, -0.25),
+                  radius: 0.9,
                   colors: [
-                    AppColors.ink,
-                    AppColors.ink.withValues(alpha: 0.4),
-                    AppColors.ink,
+                    AppColors.lime.withValues(alpha: 0.16),
+                    AppColors.forest.withValues(alpha: 0.32),
+                    AppColors.ink.withValues(alpha: 0.96),
                   ],
+                  stops: const [0.0, 0.42, 1.0],
                 ),
               ),
             ),
-            const Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SecondaryLogo(height: 152),
-                  SizedBox(height: 12),
-                  Text(
-                    'SIR TL3B',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 4.5,
-                      color: AppColors.lime,
-                    ),
+            Center(
+              child: FadeTransition(
+                opacity: _logoFade,
+                child: ScaleTransition(
+                  scale: _logoScale,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(22),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          boxShadow: [
+                            BoxShadow(
+                              color: AppColors.lime.withValues(alpha: 0.18),
+                              blurRadius: 64,
+                              spreadRadius: 12,
+                            ),
+                          ],
+                        ),
+                        child: const SecondaryLogo(height: 148),
+                      ),
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.lime.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: AppColors.lime.withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: const Text(
+                          'SIR TL3B',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 4.2,
+                            color: AppColors.lime,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Book. Play. Repeat.',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0.3,
+                          color: AppColors.fg,
+                        ),
+                      ),
+                    ],
                   ),
-                  SizedBox(height: 6),
-                  Text(
-                    'Book. Play. Repeat.',
-                    style: TextStyle(fontSize: 14, color: AppColors.muted),
-                  ),
-                ],
+                ),
               ),
             ),
             Positioned(
               left: 0,
               right: 0,
-              bottom: 56,
+              bottom: 58,
               child: Center(
                 child: Container(
-                  width: 96,
+                  width: 112,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.1),
+                    color: Colors.white.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(999),
                   ),
                   clipBehavior: Clip.antiAlias,
@@ -150,6 +207,12 @@ class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
                         decoration: BoxDecoration(
                           color: AppColors.lime,
                           borderRadius: BorderRadius.circular(999),
+                          boxShadow: [
+                            BoxShadow(
+                              color: AppColors.lime.withValues(alpha: 0.6),
+                              blurRadius: 10,
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -162,9 +225,14 @@ class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
               right: 0,
               bottom: 24,
               child: Text(
-                'Made in Morocco',
+                'MOROCCO · FOOTBALL PITCH MARKETPLACE',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: AppColors.muted),
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 2.0,
+                  color: AppColors.muted,
+                ),
               ),
             ),
           ],
@@ -175,11 +243,18 @@ class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
 }
 
 class _SlideData {
-  const _SlideData(this.img, this.eyebrow, this.title, this.body);
+  const _SlideData(
+    this.img,
+    this.eyebrow,
+    this.title,
+    this.body,
+    this.chips,
+  );
   final String img;
   final String eyebrow;
   final String title;
   final String body;
+  final List<(IconData, String)> chips;
 }
 
 const _slides = [
@@ -187,19 +262,31 @@ const _slides = [
     AppImages.tangier,
     'Discover',
     'Find pitches\nnear you.',
-    'Explore 300+ verified football pitches across Casablanca, Rabat, Marrakech, Tangier and Tetouan.',
+    'Explore verified football pitches across Morocco with live GPS map discovery and real availability.',
+    [
+      (LucideIcons.mapPin, 'Live GPS map'),
+      (LucideIcons.sparkles, 'Verified venues'),
+    ],
   ),
   _SlideData(
     AppImages.casablanca,
     'Book',
     'Book in\nseconds.',
-    'Live availability, transparent prices in DH, and instant requests. Pay cash at the venue.',
+    'Transparent pricing in MAD, real-time open slots, and instant QR + PIN check-in passes at the gate.',
+    [
+      (LucideIcons.zap, 'Live slots'),
+      (LucideIcons.qrCode, 'QR + PIN pass'),
+    ],
   ),
   _SlideData(
     AppImages.action,
     'Play',
     'Play with\nyour people.',
-    'Track your matches, earn achievements and never spend another evening searching for a pitch.',
+    'Track your matches, build your fair player reliability score, and unlock achievements every week.',
+    [
+      (LucideIcons.trophy, 'Achievements'),
+      (LucideIcons.shieldCheck, 'Fair reliability'),
+    ],
   ),
 ];
 
@@ -212,151 +299,295 @@ class _Onboarding extends StatefulWidget {
 }
 
 class _OnboardingState extends State<_Onboarding> {
+  final PageController _pageCtrl = PageController();
   int _i = 0;
+
+  @override
+  void dispose() {
+    _pageCtrl.dispose();
+    super.dispose();
+  }
+
+  void _next() {
+    if (_i < _slides.length - 1) {
+      _pageCtrl.animateToPage(
+        _i + 1,
+        duration: const Duration(milliseconds: 340),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      widget.onDone();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final s = _slides[_i];
     return ColoredBox(
       color: AppColors.ink,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: Stack(
+        fit: StackFit.expand,
         children: [
-          Expanded(
-            flex: 58,
-            child: Stack(
+          // Full-bleed swipeable stadium photography
+          PageView.builder(
+            controller: _pageCtrl,
+            itemCount: _slides.length,
+            onPageChanged: (idx) => setState(() => _i = idx),
+            itemBuilder: (_, idx) => Stack(
               fit: StackFit.expand,
               children: [
-                Image.asset(s.img, fit: BoxFit.cover, key: ValueKey(_i)),
-                Container(
+                Image.asset(_slides[idx].img, fit: BoxFit.cover),
+                DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
+                      stops: const [0.0, 0.35, 0.68, 1.0],
                       colors: [
-                        AppColors.ink.withValues(alpha: 0.3),
-                        Colors.transparent,
+                        AppColors.ink.withValues(alpha: 0.65),
+                        AppColors.ink.withValues(alpha: 0.15),
+                        AppColors.ink.withValues(alpha: 0.88),
                         AppColors.ink,
                       ],
                     ),
                   ),
                 ),
-                Positioned(
-                  left: 20,
-                  right: 20,
-                  top: 20,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Logo(size: 24),
-                      GestureDetector(
-                        onTap: widget.onDone,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.ink.withValues(alpha: 0.6),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: const Text(
-                            'Skip',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                              color: AppColors.fg,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               ],
             ),
           ),
-          Expanded(
-            flex: 42,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+          // Top floating bar
+          Positioned(
+            left: 20,
+            right: 20,
+            top: 20,
+            child: SafeArea(
+              bottom: false,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Expanded(
-                    child: SingleChildScrollView(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '0${_i + 1} · ${s.eyebrow.toUpperCase()}',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 2.16,
-                              color: AppColors.lime,
-                            ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.ink.withValues(alpha: 0.68),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.12),
+                      ),
+                    ),
+                    child: const Logo(size: 20),
+                  ),
+                  Semantics(
+                    button: true,
+                    label: 'Skip onboarding',
+                    child: GestureDetector(
+                      onTap: widget.onDone,
+                      child: Container(
+                        constraints: const BoxConstraints(
+                          minHeight: 40,
+                          minWidth: 64,
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.ink.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.16),
                           ),
-                          const SizedBox(height: 12),
-                          Text(
-                            s.title,
-                            style: const TextStyle(
-                              fontSize: 34,
-                              fontWeight: FontWeight.w600,
-                              height: 1.05,
-                              letterSpacing: -0.6,
-                              color: AppColors.fg,
-                            ),
+                        ),
+                        alignment: Alignment.center,
+                        child: const Text(
+                          'Skip',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.fg,
                           ),
-                          const SizedBox(height: 12),
-                          Text(
-                            s.body,
-                            style: const TextStyle(
-                              fontSize: 15,
-                              height: 1.5,
-                              color: AppColors.muted,
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          for (int k = 0; k < _slides.length; k++)
-                            AnimatedContainer(
-                              duration: const Duration(milliseconds: 200),
-                              margin: const EdgeInsets.only(right: 6),
-                              height: 6,
-                              width: k == _i ? 28 : 6,
-                              decoration: BoxDecoration(
-                                color: k == _i
-                                    ? AppColors.lime
-                                    : Colors.white.withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(999),
+                ],
+              ),
+            ),
+          ),
+          // Glassmorphic bottom narrative card
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: SafeArea(
+              top: false,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 520),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(22, 22, 22, 20),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface.withValues(alpha: 0.92),
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(
+                        color: AppColors.lime.withValues(alpha: 0.18),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.55),
+                          blurRadius: 36,
+                          offset: const Offset(0, 14),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 240),
+                          switchInCurve: Curves.easeOutCubic,
+                          child: Column(
+                            key: ValueKey(_i),
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.lime.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color:
+                                        AppColors.lime.withValues(alpha: 0.35),
+                                  ),
+                                ),
+                                child: Text(
+                                  '0${_i + 1} · ${s.eyebrow.toUpperCase()}',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 1.8,
+                                    color: AppColors.lime,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Text(
+                                s.title,
+                                style: const TextStyle(
+                                  fontSize: 32,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.06,
+                                  letterSpacing: -0.7,
+                                  color: AppColors.fg,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Text(
+                                s.body,
+                                style: const TextStyle(
+                                  fontSize: 14.5,
+                                  height: 1.5,
+                                  color: AppColors.muted,
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  for (final chip in s.chips)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.ink
+                                            .withValues(alpha: 0.72),
+                                        borderRadius:
+                                            BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: AppColors.line,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            chip.$1,
+                                            size: 13,
+                                            color: AppColors.lime,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            chip.$2,
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w500,
+                                              color: AppColors.fg,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              children: [
+                                for (int k = 0; k < _slides.length; k++)
+                                  GestureDetector(
+                                    onTap: () => _pageCtrl.animateToPage(
+                                      k,
+                                      duration:
+                                          const Duration(milliseconds: 280),
+                                      curve: Curves.easeOutCubic,
+                                    ),
+                                    child: AnimatedContainer(
+                                      duration:
+                                          const Duration(milliseconds: 220),
+                                      margin: const EdgeInsets.only(right: 6),
+                                      height: 6,
+                                      width: k == _i ? 30 : 8,
+                                      decoration: BoxDecoration(
+                                        color: k == _i
+                                            ? AppColors.lime
+                                            : Colors.white
+                                                .withValues(alpha: 0.22),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            PgButton(
+                              size: PgButtonSize.lg,
+                              iconRight: LucideIcons.arrowRight,
+                              onPressed: _next,
+                              child: Text(
+                                _i < _slides.length - 1
+                                    ? 'Next'
+                                    : 'Get started',
                               ),
                             ),
-                        ],
-                      ),
-                      PgButton(
-                        size: PgButtonSize.lg,
-                        iconRight: LucideIcons.arrowRight,
-                        onPressed: () {
-                          if (_i < 2) {
-                            setState(() => _i++);
-                          } else {
-                            widget.onDone();
-                          }
-                        },
-                        child: Text(_i < 2 ? 'Next' : 'Get started'),
-                      ),
-                    ],
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -366,7 +597,7 @@ class _OnboardingState extends State<_Onboarding> {
   }
 }
 
-enum _AuthMode { signin, signup, verifyGate, otpPhone, otpEmail, forgot, sent }
+enum _AuthMode { signin, signup, verifyEmailGate, verifyEmailCode, forgot, sent }
 
 class _Auth extends StatefulWidget {
   const _Auth();
@@ -377,43 +608,46 @@ class _Auth extends StatefulWidget {
 
 class _AuthState extends State<_Auth> {
   _AuthMode _mode = _AuthMode.signin;
-  String _method = 'phone';
-  String _phone = '+212 661 23 45 78';
   late String _email;
-  String _pw = 'playground24';
+  String _username = '';
+  String _pw = '';
   bool _showPw = false;
-  String _name = '';
-  String _city = 'Casablanca';
-  String _otp = '';
+  final String _name = '';
+  String _verificationCode = '';
+  String _resetCode = '';
+  String _newPw = '';
+  bool _showNewPw = false;
+  bool _fromSignUp = false;
   bool _loading = false;
   String _err = '';
   int _resendCooldown = 0;
   Timer? _cooldownTimer;
-  final _otpCtrl = TextEditingController();
+  final _codeCtrl = TextEditingController();
+  final _codeFocus = FocusNode();
 
   @override
   void initState() {
     super.initState();
     _email = context.read<AppStore>().profile.email;
+    final initialErr = context.read<ClerkAuthService>().consumeInitialAuthError();
+    if (initialErr != null && initialErr.isNotEmpty) {
+      _err = initialErr;
+    }
   }
 
   @override
   void dispose() {
     _cooldownTimer?.cancel();
-    _otpCtrl.dispose();
+    _codeCtrl.dispose();
+    _codeFocus.dispose();
     super.dispose();
   }
 
-  String? get _normalizedPhone => ClerkPhoneValidator.normalizeE164(
-        _phone,
-        defaultCountryCode: Env.defaultPhoneCountryCode,
-      );
-
-  bool get _phoneOk => _normalizedPhone != null;
-
   void _startResendCooldown([int? seconds]) {
     _cooldownTimer?.cancel();
-    setState(() => _resendCooldown = seconds ?? Env.otpResendSeconds);
+    setState(
+      () => _resendCooldown = seconds ?? Env.emailVerificationResendSeconds,
+    );
     _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) {
         t.cancel();
@@ -431,12 +665,12 @@ class _AuthState extends State<_Auth> {
   void _completeIfAccessAllowed(ClerkAuthUser user) {
     final s = context.read<AppStore>();
     if (!user.canAccessApp) {
-      // Enforce 2x2 Account Access Policy: at least Email OR Phone must be verified!
+      // Enforce Email-Only Account Access Policy: Clerk email must be verified.
       setState(() {
         _err = '';
-        _otp = '';
-        _otpCtrl.clear();
-        _mode = _AuthMode.verifyGate;
+        _verificationCode = '';
+        _codeCtrl.clear();
+        _mode = _AuthMode.verifyEmailGate;
       });
       return;
     }
@@ -444,54 +678,26 @@ class _AuthState extends State<_Auth> {
     s.setProfile(
       s.profile.copyWith(
         clerkUserId: user.clerkUserId,
-        name: user.displayName ?? (_name.trim().isNotEmpty ? _name.trim() : s.profile.name),
+        username: user.username ??
+            (_username.trim().isNotEmpty ? _username.trim() : null),
+        name: user.displayName ?? s.profile.name,
         email: user.email ?? s.profile.email,
-        phone: user.phoneNumber ?? s.profile.phone,
         emailVerified: user.emailVerified,
-        phoneVerified: user.phoneVerified,
-        city: _city,
       ),
     );
-    s.setFlag(playerAuthed: true);
-    final first = (user.displayName ?? s.profile.name).trim().split(' ').first;
-    s.toast('Welcome, $first');
-  }
-
-  Future<void> _handleSendPhoneOtp() async {
-    final clerkAuth = context.read<ClerkAuthService>();
-    final e164 = _normalizedPhone;
-    if (e164 == null) {
-      setState(() {
-        _err = 'Enter a valid E.164 phone number (e.g. +212 661 23 45 78).';
-      });
-      return;
-    }
-
-    setState(() {
-      _loading = true;
-      _err = '';
-    });
-    try {
-      await clerkAuth.requestPhoneOtp(phoneNumber: e164);
-      if (!mounted) return;
-      _otpCtrl.clear();
-      _startResendCooldown();
-      setState(() {
-        _otp = '';
-        _mode = _AuthMode.otpPhone;
-      });
-    } on ClerkAuthException catch (e) {
-      if (!mounted) return;
-      if (e.retryAfterSeconds != null) {
-        _startResendCooldown(e.retryAfterSeconds);
-      }
-      setState(() => _err = e.message);
-    } finally {
-      if (mounted) setState(() => _loading = false);
+    final needsSetup = _fromSignUp;
+    s.setFlag(
+      playerAuthed: true,
+      playerProfileCompleted: needsSetup ? false : null,
+    );
+    if (!needsSetup) {
+      final first = (user.displayName ?? s.profile.name).trim().split(' ').first;
+      s.toast('Welcome, $first');
     }
   }
 
-  Future<void> _handleSendEmailOtp() async {
+  Future<void> _handleSendEmailCode() async {
+    if (_loading) return;
     final clerkAuth = context.read<ClerkAuthService>();
     setState(() {
       _loading = true;
@@ -500,11 +706,14 @@ class _AuthState extends State<_Auth> {
     try {
       await clerkAuth.requestEmailVerification(email: _email.trim());
       if (!mounted) return;
-      _otpCtrl.clear();
+      _codeCtrl.clear();
       _startResendCooldown();
       setState(() {
-        _otp = '';
-        _mode = _AuthMode.otpEmail;
+        _verificationCode = '';
+        _mode = _AuthMode.verifyEmailCode;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _codeFocus.requestFocus();
       });
     } on ClerkAuthException catch (e) {
       if (!mounted) return;
@@ -517,9 +726,11 @@ class _AuthState extends State<_Auth> {
     }
   }
 
-  Future<void> _handleVerifyOtp({required bool isPhone}) async {
-    if (_otp.length != Env.otpLength) {
-      setState(() => _err = 'Enter all ${Env.otpLength} digits of the code.');
+  Future<void> _handleVerifyEmailCode() async {
+    if (_loading) return;
+    final codeLen = Env.emailVerificationCodeLength;
+    if (_verificationCode.length != codeLen) {
+      setState(() => _err = 'Enter all $codeLen digits of the code.');
       return;
     }
 
@@ -529,15 +740,73 @@ class _AuthState extends State<_Auth> {
       _err = '';
     });
     try {
-      final user = isPhone
-          ? await clerkAuth.verifyPhoneOtp(
-              phoneNumber: _normalizedPhone ?? _phone,
-              code: _otp,
-            )
-          : await clerkAuth.verifyEmailOtp(
-              code: _otp,
-              email: _email.trim(),
-            );
+      final user = await clerkAuth.verifyEmailCode(
+        code: _verificationCode,
+        email: _email.trim(),
+      );
+      if (!mounted) return;
+      _completeIfAccessAllowed(user);
+    } on ClerkAuthException catch (e) {
+      if (!mounted) return;
+      setState(() => _err = e.message);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _handleRequestPasswordReset() async {
+    if (_loading) return;
+    final cleanEmail = _email.trim();
+    if (cleanEmail.isEmpty || !cleanEmail.contains('@')) {
+      setState(() => _err = 'Enter a valid email address.');
+      return;
+    }
+    final clerkAuth = context.read<ClerkAuthService>();
+    setState(() {
+      _loading = true;
+      _err = '';
+    });
+    try {
+      await clerkAuth.requestPasswordReset(email: cleanEmail);
+      if (!mounted) return;
+      _startResendCooldown();
+      setState(() {
+        _resetCode = '';
+        _newPw = '';
+        _err = '';
+        _mode = _AuthMode.sent;
+      });
+    } on ClerkAuthException catch (e) {
+      if (!mounted) return;
+      setState(() => _err = e.message);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _handleConfirmPasswordReset() async {
+    if (_loading) return;
+    final codeLen = Env.emailVerificationCodeLength;
+    final cleanCode = _resetCode.replaceAll(RegExp(r'\D'), '');
+    if (cleanCode.length != codeLen) {
+      setState(() => _err = 'Enter the $codeLen-digit recovery code.');
+      return;
+    }
+    if (_newPw.length < 8) {
+      setState(() => _err = 'Enter a new password (at least 8 characters).');
+      return;
+    }
+    final clerkAuth = context.read<ClerkAuthService>();
+    setState(() {
+      _loading = true;
+      _err = '';
+    });
+    try {
+      final user = await clerkAuth.confirmPasswordReset(
+        code: cleanCode,
+        newPassword: _newPw,
+        email: _email.trim(),
+      );
       if (!mounted) return;
       _completeIfAccessAllowed(user);
     } on ClerkAuthException catch (e) {
@@ -549,28 +818,45 @@ class _AuthState extends State<_Auth> {
   }
 
   Future<void> _handlePrimarySubmit() async {
-    final s = context.read<AppStore>();
+    if (_loading) return;
     final clerkAuth = context.read<ClerkAuthService>();
     final signup = _mode == _AuthMode.signup;
+    final cleanEmail = _email.trim();
+    final cleanUsername = _username.trim().replaceFirst(RegExp(r'^@+'), '');
 
-    if (!signup && _method == 'phone') {
-      await _handleSendPhoneOtp();
+    if (signup) {
+      if (cleanUsername.length < 4 ||
+          !RegExp(r'^[A-Za-z0-9_.-]+$').hasMatch(cleanUsername)) {
+        setState(
+          () => _err =
+              'Enter a valid username (at least 4 characters: letters, numbers, _ or .).',
+        );
+        return;
+      }
+      if (cleanEmail.isEmpty || !cleanEmail.contains('@')) {
+        setState(() => _err = 'Enter a valid email address.');
+        return;
+      }
+    } else {
+      if (cleanEmail.isEmpty || cleanEmail.length < 3) {
+        setState(() => _err = 'Enter your email address or username.');
+        return;
+      }
+    }
+    if (_pw.isEmpty || (signup && _pw.length < 8)) {
+      setState(
+        () => _err = signup
+            ? 'Password must be at least 8 characters.'
+            : 'Enter your password.',
+      );
       return;
     }
 
     if (signup) {
-      if (_name.trim().length < 2) {
-        s.toast('Please enter your full name', ToastTone.error);
-        return;
-      }
-      if (_phone.trim().isNotEmpty && !_phoneOk) {
-        setState(() {
-          _err = 'Enter a valid international E.164 phone number (e.g. +212612345678).';
-        });
-        return;
-      }
+      _fromSignUp = true;
+    } else {
+      _fromSignUp = false;
     }
-
     setState(() {
       _loading = true;
       _err = '';
@@ -578,17 +864,32 @@ class _AuthState extends State<_Auth> {
     try {
       final user = signup
           ? await clerkAuth.registerWithEmailPassword(
-              email: _email.trim(),
+              email: cleanEmail,
               password: _pw,
-              displayName: _name.trim(),
-              phoneNumber: _phone.trim().isEmpty ? null : _normalizedPhone,
+              displayName: _name.trim().isNotEmpty ? _name.trim() : null,
+              username: cleanUsername,
             )
           : await clerkAuth.signInWithEmailPassword(
-              email: _email.trim(),
+              email: cleanEmail,
               password: _pw,
             );
       if (!mounted) return;
-      _completeIfAccessAllowed(user);
+      if (signup && !user.canAccessApp && clerkAuth.isLiveClerkConfigured) {
+        // Live Clerk backend already prepared & emailed Clerk's 6-digit
+        // verification code; go straight to the code input screen.
+        _codeCtrl.clear();
+        _startResendCooldown();
+        setState(() {
+          _verificationCode = '';
+          _err = '';
+          _mode = _AuthMode.verifyEmailCode;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _codeFocus.requestFocus();
+        });
+      } else {
+        _completeIfAccessAllowed(user);
+      }
     } on ClerkAuthException catch (e) {
       if (!mounted) return;
       setState(() => _err = e.message);
@@ -598,6 +899,7 @@ class _AuthState extends State<_Auth> {
   }
 
   Future<void> _handleGoogleSignIn() async {
+    if (_loading) return;
     final clerkAuth = context.read<ClerkAuthService>();
     setState(() {
       _loading = true;
@@ -665,13 +967,14 @@ class _AuthState extends State<_Auth> {
   Widget build(BuildContext context) {
     final clerkAuth = context.watch<ClerkAuthService>();
 
-    if (_mode == _AuthMode.verifyGate) {
+    if (_mode == _AuthMode.verifyEmailGate) {
       final u = clerkAuth.user;
+      final targetEmail = u?.email ?? _email;
       return Screen(
         children: [
           _header(
-            'Verify a contact method',
-            'Verify either your email address or your phone number (via Clerk + Twilio SMS) to unlock SIR TL3B.',
+            'Verify your email',
+            'Verify your Clerk email address to unlock bookings and protected features in SIR TL3B.',
             back: () async {
               await clerkAuth.signOut();
               if (!mounted) return;
@@ -698,7 +1001,7 @@ class _AuthState extends State<_Auth> {
                           SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Account verification required',
+                              'Email verification required',
                               style: TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w600,
@@ -710,7 +1013,7 @@ class _AuthState extends State<_Auth> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Email (${u?.email ?? _email}) and phone (${u?.phoneNumber ?? _normalizedPhone ?? 'not added'}) are currently unverified. Verify at least one to continue.',
+                        'Your email address ($targetEmail) is not verified yet. Send a verification code to activate your account.',
                         style: const TextStyle(
                           fontSize: 13,
                           height: 1.45,
@@ -721,39 +1024,15 @@ class _AuthState extends State<_Auth> {
                   ),
                 ),
                 const SizedBox(height: 20),
-                if (Env.authEmailOtpEnabled) ...[
+                if (Env.authEmailVerificationEnabled)
                   PgButton(
                     full: true,
                     size: PgButtonSize.lg,
                     icon: LucideIcons.mailCheck,
                     loading: _loading,
-                    onPressed: _handleSendEmailOtp,
-                    child: Text('Send email code to ${u?.email ?? _email}'),
+                    onPressed: _handleSendEmailCode,
+                    child: Text('Send verification code to $targetEmail'),
                   ),
-                  const SizedBox(height: 14),
-                ],
-                if (Env.authPhoneOtpEnabled) ...[
-                  Field(
-                    label: 'Phone number (international E.164)',
-                    icon: LucideIcons.smartphone,
-                    placeholder: '+212 661 23 45 78',
-                    value: _phone,
-                    onChanged: (v) => setState(() {
-                      _phone = v;
-                      _err = '';
-                    }),
-                  ),
-                  const SizedBox(height: 12),
-                  PgButton(
-                    full: true,
-                    variant: PgButtonVariant.secondary,
-                    size: PgButtonSize.lg,
-                    icon: LucideIcons.messageSquareCode,
-                    loading: _loading,
-                    onPressed: _handleSendPhoneOtp,
-                    child: const Text('Send SMS OTP via Clerk + Twilio'),
-                  ),
-                ],
                 if (_err.isNotEmpty) ...[
                   const SizedBox(height: 14),
                   Text(
@@ -768,21 +1047,20 @@ class _AuthState extends State<_Auth> {
       );
     }
 
-    if (_mode == _AuthMode.otpPhone || _mode == _AuthMode.otpEmail) {
-      final isPhone = _mode == _AuthMode.otpPhone;
-      final targetLabel =
-          isPhone ? (_normalizedPhone ?? _phone) : _email.trim();
-      final codeLen = Env.otpLength;
+    if (_mode == _AuthMode.verifyEmailCode) {
+      final targetLabel = _email.trim();
+      final codeLen = Env.emailVerificationCodeLength;
 
       return Screen(
         children: [
           _header(
-            isPhone ? 'Verify your phone' : 'Verify your email',
+            'Check your email',
             'Enter the $codeLen-digit Clerk verification code sent to $targetLabel',
             back: () => setState(
-              () => _mode = clerkAuth.isSignedIn && !clerkAuth.canAccessProtectedApp
-                  ? _AuthMode.verifyGate
-                  : _AuthMode.signin,
+              () => _mode =
+                  clerkAuth.isSignedIn && !clerkAuth.canAccessProtectedApp
+                      ? _AuthMode.verifyEmailGate
+                      : _AuthMode.signin,
             ),
           ),
           Padding(
@@ -790,58 +1068,78 @@ class _AuthState extends State<_Auth> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Stack(
-                  children: [
-                    Row(
-                      children: [
-                        for (int i = 0; i < codeLen; i++)
-                          Expanded(
-                            child: Container(
-                              height: 56,
-                              margin: EdgeInsets.only(
-                                right: i < codeLen - 1 ? 8 : 0,
-                              ),
-                              decoration: BoxDecoration(
-                                color: AppColors.surface,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: i == _otp.length
-                                      ? AppColors.lime
-                                      : AppColors.line,
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _codeFocus.requestFocus(),
+                  child: Stack(
+                    children: [
+                      Row(
+                        children: [
+                          for (int i = 0; i < codeLen; i++)
+                            Expanded(
+                              child: Container(
+                                height: 56,
+                                margin: EdgeInsets.only(
+                                  right: i < codeLen - 1 ? 8 : 0,
                                 ),
-                              ),
-                              alignment: Alignment.center,
-                              child: Text(
-                                i < _otp.length ? _otp[i] : '',
-                                style: const TextStyle(
-                                  fontSize: 24,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.fg,
+                                decoration: BoxDecoration(
+                                  color: AppColors.surface,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: i == _verificationCode.length
+                                        ? AppColors.lime
+                                        : AppColors.line,
+                                  ),
+                                ),
+                                alignment: Alignment.center,
+                                child: Text(
+                                  i < _verificationCode.length
+                                      ? _verificationCode[i]
+                                      : '',
+                                  style: const TextStyle(
+                                    fontSize: 24,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.fg,
+                                  ),
                                 ),
                               ),
                             ),
+                        ],
+                      ),
+                      Positioned.fill(
+                        child: Opacity(
+                          opacity: 0.01,
+                          child: TextField(
+                            controller: _codeCtrl,
+                            focusNode: _codeFocus,
+                            keyboardType: TextInputType.number,
+                            maxLength: codeLen,
+                            autofocus: true,
+                            enableInteractiveSelection: true,
+                            onSubmitted: (_) => _handleVerifyEmailCode(),
+                            onChanged: (v) {
+                              final digits = v.replaceAll(RegExp(r'\D'), '');
+                              final clipped = digits.length > codeLen
+                                  ? digits.substring(0, codeLen)
+                                  : digits;
+                              if (clipped != _codeCtrl.text) {
+                                _codeCtrl.value = TextEditingValue(
+                                  text: clipped,
+                                  selection: TextSelection.collapsed(
+                                    offset: clipped.length,
+                                  ),
+                                );
+                              }
+                              setState(() {
+                                _verificationCode = clipped;
+                                _err = '';
+                              });
+                            },
                           ),
-                      ],
-                    ),
-                    Positioned.fill(
-                      child: Opacity(
-                        opacity: 0,
-                        child: TextField(
-                          controller: _otpCtrl,
-                          keyboardType: TextInputType.number,
-                          maxLength: codeLen,
-                          autofocus: true,
-                          onChanged: (v) {
-                            final digits = v.replaceAll(RegExp(r'\D'), '');
-                            setState(() {
-                              _otp = digits;
-                              _err = '';
-                            });
-                          },
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
                 if (_err.isNotEmpty) ...[
                   const SizedBox(height: 12),
@@ -857,13 +1155,11 @@ class _AuthState extends State<_Auth> {
                     GestureDetector(
                       onTap: _resendCooldown > 0 || _loading
                           ? null
-                          : () => isPhone
-                              ? _handleSendPhoneOtp()
-                              : _handleSendEmailOtp(),
+                          : _handleSendEmailCode,
                       child: Text(
                         _resendCooldown > 0
                             ? 'Resend available in ${_resendCooldown}s'
-                            : 'Resend code',
+                            : 'Resend email code',
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w500,
@@ -876,9 +1172,9 @@ class _AuthState extends State<_Auth> {
                     if (!clerkAuth.isLiveClerkConfigured)
                       GestureDetector(
                         onTap: () {
-                          _otpCtrl.text = '482913';
+                          _codeCtrl.text = '482913';
                           setState(() {
-                            _otp = '482913';
+                            _verificationCode = '482913';
                             _err = '';
                           });
                         },
@@ -898,24 +1194,22 @@ class _AuthState extends State<_Auth> {
                   full: true,
                   size: PgButtonSize.lg,
                   loading: _loading,
-                  onPressed: () => _handleVerifyOtp(isPhone: isPhone),
-                  child: const Text('Verify & continue'),
+                  onPressed: _handleVerifyEmailCode,
+                  child: const Text('Verify email & continue'),
                 ),
                 const SizedBox(height: 16),
-                Row(
+                const Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    const Icon(
+                    Icon(
                       LucideIcons.shieldCheck,
                       size: 14,
                       color: AppColors.muted,
                     ),
-                    const SizedBox(width: 6),
+                    SizedBox(width: 6),
                     Text(
-                      isPhone
-                          ? 'Secured by Clerk · SMS delivered via Twilio'
-                          : 'Secured by Clerk identity verification',
-                      style: const TextStyle(
+                      'Secured by Clerk email verification',
+                      style: TextStyle(
                         fontSize: 12,
                         color: AppColors.muted,
                       ),
@@ -936,47 +1230,145 @@ class _AuthState extends State<_Auth> {
           _header(
             isSent ? 'Check your inbox' : 'Reset password',
             isSent
-                ? 'Clerk sent a password recovery code to $_email.'
+                ? 'Enter the ${Env.emailVerificationCodeLength}-digit recovery code sent to ${_email.trim()} and choose a new password.'
                 : 'Enter your email and Clerk will send a secure reset code.',
-            back: () => setState(() => _mode = _AuthMode.signin),
+            back: () => setState(() {
+              _err = '';
+              _mode = isSent ? _AuthMode.forgot : _AuthMode.signin;
+            }),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
             child: isSent
-                ? PgCard(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      children: [
-                        const SuccessMark(size: 64),
-                        const SizedBox(height: 20),
-                        const Text(
-                          'The recovery code expires in 15 minutes.',
-                          style: TextStyle(fontSize: 14, color: AppColors.muted),
-                        ),
-                        const SizedBox(height: 20),
-                        PgButton(
-                          full: true,
-                          onPressed: () =>
-                              setState(() => _mode = _AuthMode.signin),
-                          child: const Text('Back to sign in'),
-                        ),
-                      ],
-                    ),
-                  )
-                : Column(
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Field(
-                        label: 'Email',
-                        icon: LucideIcons.mail,
-                        value: _email,
-                        onChanged: (v) => setState(() => _email = v),
+                        label: 'Recovery code',
+                        icon: LucideIcons.keyRound,
+                        placeholder:
+                            '${Env.emailVerificationCodeLength}-digit code',
+                        keyboardType: TextInputType.number,
+                        maxLength: Env.emailVerificationCodeLength,
+                        value: _resetCode,
+                        onChanged: (v) => setState(() {
+                          _resetCode = v.replaceAll(RegExp(r'\D'), '');
+                          _err = '';
+                        }),
+                      ),
+                      const SizedBox(height: 16),
+                      Field(
+                        label: 'New password',
+                        icon: LucideIcons.lock,
+                        placeholder: 'Create a new password',
+                        obscureText: !_showNewPw,
+                        textInputAction: TextInputAction.done,
+                        autofillHints: const [AutofillHints.newPassword],
+                        value: _newPw,
+                        onChanged: (v) => setState(() {
+                          _newPw = v;
+                          _err = '';
+                        }),
+                        onSubmitted: (_) => _handleConfirmPasswordReset(),
+                        suffix: GestureDetector(
+                          onTap: () => setState(() => _showNewPw = !_showNewPw),
+                          child: Icon(
+                            _showNewPw ? LucideIcons.eyeOff : LucideIcons.eye,
+                            size: 18,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ),
+                      if (_err.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          _err,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: AppColors.bad,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          GestureDetector(
+                            onTap: _resendCooldown > 0 || _loading
+                                ? null
+                                : _handleRequestPasswordReset,
+                            child: Text(
+                              _resendCooldown > 0
+                                  ? 'Resend available in ${_resendCooldown}s'
+                                  : 'Resend reset code',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                color: _resendCooldown > 0
+                                    ? AppColors.muted
+                                    : AppColors.lime,
+                              ),
+                            ),
+                          ),
+                          if (!clerkAuth.isLiveClerkConfigured)
+                            GestureDetector(
+                              onTap: () => setState(() {
+                                _resetCode = '482913';
+                                _err = '';
+                              }),
+                              child: const Text(
+                                'Use dev test code',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppColors.lime,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                       const SizedBox(height: 24),
                       PgButton(
                         full: true,
                         size: PgButtonSize.lg,
                         loading: _loading,
-                        onPressed: () => setState(() => _mode = _AuthMode.sent),
+                        onPressed: _handleConfirmPasswordReset,
+                        child: const Text('Reset password & sign in'),
+                      ),
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Field(
+                        label: 'Email',
+                        icon: LucideIcons.mail,
+                        placeholder: 'Enter your email address',
+                        keyboardType: TextInputType.emailAddress,
+                        textInputAction: TextInputAction.done,
+                        value: _email,
+                        onChanged: (v) => setState(() {
+                          _email = v;
+                          _err = '';
+                        }),
+                        onSubmitted: (_) => _handleRequestPasswordReset(),
+                      ),
+                      if (_err.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          _err,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: AppColors.bad,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 24),
+                      PgButton(
+                        full: true,
+                        size: PgButtonSize.lg,
+                        loading: _loading,
+                        onPressed: _handleRequestPasswordReset,
                         child: const Text('Send reset code'),
                       ),
                     ],
@@ -987,266 +1379,456 @@ class _AuthState extends State<_Auth> {
     }
 
     final signup = _mode == _AuthMode.signup;
-    return Screen(
-      children: [
-        _header(
-          signup ? 'Create your account' : 'Welcome back',
-          signup
-              ? 'One Clerk identity to play — and to run your own pitch.'
-              : 'Sign in with Clerk to book your next match.',
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+
+    Widget googleButton() => PgButton(
+          full: true,
+          size: PgButtonSize.lg,
+          variant: PgButtonVariant.secondary,
+          loading: _loading,
+          onPressed: _handleGoogleSignIn,
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              if (!signup) ...[
-                Segmented<String>(
-                  value: _method,
-                  onChanged: (v) => setState(() {
-                    _method = v;
-                    _err = '';
-                  }),
-                  options: [
-                    if (Env.authPhoneOtpEnabled)
-                      const SegmentedOption(
-                        value: 'phone',
-                        label: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(LucideIcons.smartphone, size: 15),
-                            SizedBox(width: 6),
-                            Text('Phone OTP'),
-                          ],
-                        ),
-                      ),
-                    if (Env.authEmailPasswordEnabled)
-                      const SegmentedOption(
-                        value: 'email',
-                        label: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(LucideIcons.mail, size: 15),
-                            SizedBox(width: 6),
-                            Text('Email'),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-              ],
-              if (signup) ...[
-                Field(
-                  label: 'Full name',
-                  icon: LucideIcons.user,
-                  placeholder: 'e.g. Youssef Benali',
-                  value: _name,
-                  onChanged: (v) => setState(() => _name = v),
-                ),
-                const SizedBox(height: 16),
-              ],
-              if (signup || _method == 'phone') ...[
-                Field(
-                  label: signup
-                      ? 'Phone number (optional · E.164, e.g. +212612345678)'
-                      : 'Phone number (E.164 · Morocco +212 or international)',
-                  icon: LucideIcons.smartphone,
-                  keyboardType: TextInputType.phone,
-                  placeholder: '+212 661 23 45 78',
-                  value: _phone,
-                  onChanged: (v) => setState(() {
-                    _phone = v;
-                    _err = '';
-                  }),
-                ),
-                const SizedBox(height: 16),
-              ],
-              if (signup || _method == 'email') ...[
-                Field(
-                  label: 'Email',
-                  icon: LucideIcons.mail,
-                  keyboardType: TextInputType.emailAddress,
-                  value: _email,
-                  onChanged: (v) => setState(() {
-                    _email = v;
-                    _err = '';
-                  }),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'Password',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.fg.withValues(alpha: 0.85),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Container(
-                  height: 48,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  decoration: BoxDecoration(
-                    color: AppColors.ink,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.line),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        LucideIcons.lock,
-                        size: 18,
-                        color: AppColors.muted,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: TextFormField(
-                          initialValue: _pw,
-                          obscureText: !_showPw,
-                          onChanged: (v) => setState(() {
-                            _pw = v;
-                            _err = '';
-                          }),
-                          style: const TextStyle(
-                            fontSize: 15,
-                            color: AppColors.fg,
-                          ),
-                          decoration: const InputDecoration(
-                            border: InputBorder.none,
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: () => setState(() => _showPw = !_showPw),
-                        child: Icon(
-                          _showPw ? LucideIcons.eyeOff : LucideIcons.eye,
-                          size: 18,
-                          color: AppColors.muted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (!signup) ...[
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: GestureDetector(
-                      onTap: () => setState(() => _mode = _AuthMode.forgot),
-                      child: const Text(
-                        'Forgot password?',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                          color: AppColors.lime,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 16),
-              ],
-              if (signup) ...[
-                PgSelect(
-                  label: 'City',
-                  value: _city,
-                  onChanged: (v) => setState(() => _city = v),
-                  options: cities,
-                ),
-                const SizedBox(height: 16),
-              ],
-              if (_err.isNotEmpty) ...[
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Text(
-                    _err,
-                    style: const TextStyle(fontSize: 13, color: AppColors.bad),
-                  ),
-                ),
-              ],
-              PgButton(
-                full: true,
-                size: PgButtonSize.lg,
-                loading: _loading,
-                onPressed: _handlePrimarySubmit,
-                child: Text(
-                  signup
-                      ? 'Create account'
-                      : _method == 'phone'
-                          ? 'Send SMS OTP'
-                          : 'Sign in',
-                ),
-              ),
-              if (Env.authGoogleEnabled) ...[
-                const SizedBox(height: 16),
-                const Row(
-                  children: [
-                    Expanded(child: Divider(color: AppColors.line)),
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 12),
-                      child: Text(
-                        'or continue with',
-                        style: TextStyle(fontSize: 12, color: AppColors.muted),
-                      ),
-                    ),
-                    Expanded(child: Divider(color: AppColors.line)),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                PgButton(
-                  full: true,
-                  variant: PgButtonVariant.secondary,
-                  loading: _loading,
-                  onPressed: _handleGoogleSignIn,
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'G',
-                        style: TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      SizedBox(width: 8),
-                      Text('Continue with Google'),
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(height: 20),
-              Center(
-                child: GestureDetector(
-                  onTap: () => setState(() {
-                    _mode = signup ? _AuthMode.signin : _AuthMode.signup;
-                    _err = '';
-                  }),
-                  child: RichText(
-                    text: TextSpan(
-                      style: const TextStyle(
-                        fontSize: 14,
-                        color: AppColors.muted,
-                      ),
-                      children: [
-                        TextSpan(
-                          text: signup
-                              ? 'Already have an account? '
-                              : 'New to SIR TL3B? ',
-                        ),
-                        TextSpan(
-                          text: signup ? 'Sign in' : 'Create account',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.lime,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+              _GoogleLogoIcon(size: 18),
+              SizedBox(width: 10),
+              Text('Continue with Google'),
             ],
           ),
+        );
+
+    const orDivider = Row(
+      children: [
+        Expanded(child: Divider(color: AppColors.line)),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            'or',
+            style: TextStyle(fontSize: 12, color: AppColors.muted),
+          ),
         ),
+        Expanded(child: Divider(color: AppColors.line)),
       ],
     );
+
+    return ColoredBox(
+      color: AppColors.ink,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // Stadium-night atmospheric radial glow
+          Positioned(
+            top: -120,
+            left: -80,
+            right: -80,
+            height: 360,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: const Alignment(0, -0.2),
+                    radius: 0.9,
+                    colors: [
+                      AppColors.lime.withValues(alpha: 0.14),
+                      AppColors.forest.withValues(alpha: 0.28),
+                      Colors.transparent,
+                    ],
+                    stops: const [0.0, 0.45, 1.0],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 460),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Brand row + status badge
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Logo(size: 26),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.surface,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: AppColors.line),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  LucideIcons.sparkles,
+                                  size: 12,
+                                  color: AppColors.lime,
+                                ),
+                                SizedBox(width: 5),
+                                Text(
+                                  'MOROCCO',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 1.4,
+                                    color: AppColors.fg,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 28),
+                      // Editorial heading
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        child: Column(
+                          key: ValueKey(signup),
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              signup ? 'Create your account' : 'Welcome back',
+                              style: const TextStyle(
+                                fontSize: 32,
+                                fontWeight: FontWeight.w700,
+                                height: 1.1,
+                                letterSpacing: -0.7,
+                                color: AppColors.fg,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              signup
+                                  ? 'Welcome! Please fill in the details to get started.'
+                                  : 'Sign in with Clerk to book your next match.',
+                              style: const TextStyle(
+                                fontSize: 15,
+                                height: 1.45,
+                                color: AppColors.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      // Elevated dark glassmorphic auth card
+                      Container(
+                        padding: const EdgeInsets.all(22),
+                        decoration: BoxDecoration(
+                          color: AppColors.surface.withValues(alpha: 0.94),
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.08),
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.45),
+                              blurRadius: 32,
+                              offset: const Offset(0, 14),
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            // On Sign Up, show Google OAuth at the top matching Clerk Sign-Up UI.
+                            if (signup && Env.authGoogleEnabled) ...[
+                              googleButton(),
+                              const SizedBox(height: 16),
+                              orDivider,
+                              const SizedBox(height: 16),
+                            ],
+                            if (Env.authEmailPasswordEnabled) ...[
+                              if (signup) ...[
+                                Field(
+                                  label: 'Username',
+                                  icon: LucideIcons.atSign,
+                                  placeholder: 'Choose a unique username',
+                                  textInputAction: TextInputAction.next,
+                                  autofillHints: const [AutofillHints.username],
+                                  value: _username,
+                                  onChanged: (v) => setState(() {
+                                    _username = v;
+                                    _err = '';
+                                  }),
+                                ),
+                                const SizedBox(height: 16),
+                              ],
+                              Field(
+                                label: signup
+                                    ? 'Email address'
+                                    : 'Email or username',
+                                icon: LucideIcons.mail,
+                                placeholder: signup
+                                    ? 'Enter your email address'
+                                    : 'Enter your email or username',
+                                keyboardType: signup
+                                    ? TextInputType.emailAddress
+                                    : TextInputType.text,
+                                textInputAction: TextInputAction.next,
+                                autofillHints: const [
+                                  AutofillHints.email,
+                                  AutofillHints.username,
+                                ],
+                                value: _email,
+                                onChanged: (v) => setState(() {
+                                  _email = v;
+                                  _err = '';
+                                }),
+                              ),
+                              const SizedBox(height: 16),
+                              Field(
+                                label: 'Password',
+                                icon: LucideIcons.lock,
+                                placeholder: signup
+                                    ? 'Create a password'
+                                    : 'Enter your password',
+                                obscureText: !_showPw,
+                                textInputAction: TextInputAction.done,
+                                autofillHints: signup
+                                    ? const [AutofillHints.newPassword]
+                                    : const [AutofillHints.password],
+                                value: _pw,
+                                onChanged: (v) => setState(() {
+                                  _pw = v;
+                                  _err = '';
+                                }),
+                                onSubmitted: (_) {
+                                  if (!_loading) _handlePrimarySubmit();
+                                },
+                                suffix: GestureDetector(
+                                  onTap: () =>
+                                      setState(() => _showPw = !_showPw),
+                                  child: Icon(
+                                    _showPw
+                                        ? LucideIcons.eyeOff
+                                        : LucideIcons.eye,
+                                    size: 18,
+                                    color: AppColors.muted,
+                                  ),
+                                ),
+                              ),
+                              if (!signup) ...[
+                                const SizedBox(height: 12),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: GestureDetector(
+                                    onTap: () => setState(
+                                      () => _mode = _AuthMode.forgot,
+                                    ),
+                                    child: const Text(
+                                      'Forgot password?',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.lime,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 20),
+                            ],
+                            if (_err.isNotEmpty) ...[
+                              Container(
+                                margin: const EdgeInsets.only(bottom: 16),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.bad.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color:
+                                        AppColors.bad.withValues(alpha: 0.35),
+                                  ),
+                                ),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Padding(
+                                      padding: EdgeInsets.only(top: 1),
+                                      child: Icon(
+                                        LucideIcons.circleAlert,
+                                        size: 16,
+                                        color: AppColors.bad,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        _err,
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          height: 1.35,
+                                          color: AppColors.bad,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                            PgButton(
+                              full: true,
+                              size: PgButtonSize.lg,
+                              iconRight: LucideIcons.arrowRight,
+                              loading: _loading,
+                              onPressed: _handlePrimarySubmit,
+                              child: Text(signup ? 'Continue' : 'Sign in'),
+                            ),
+                            if (!signup && Env.authGoogleEnabled) ...[
+                              const SizedBox(height: 16),
+                              orDivider,
+                              const SizedBox(height: 16),
+                              googleButton(),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      Center(
+                        child: GestureDetector(
+                          onTap: () => setState(() {
+                            _mode =
+                                signup ? _AuthMode.signin : _AuthMode.signup;
+                            _pw = '';
+                            _err = '';
+                          }),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            child: RichText(
+                              text: TextSpan(
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  color: AppColors.muted,
+                                ),
+                                children: [
+                                  TextSpan(
+                                    text: signup
+                                        ? 'Already have an account? '
+                                        : 'New to SIR TL3B? ',
+                                  ),
+                                  TextSpan(
+                                    text: signup ? 'Sign in' : 'Create account',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.lime,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            LucideIcons.shieldCheck,
+                            size: 14,
+                            color: AppColors.lime,
+                          ),
+                          SizedBox(width: 6),
+                          Text(
+                            'Secured by Clerk',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
+}
+
+/// Crisp 4-color official Google "G" icon matching Clerk's social login button.
+class _GoogleLogoIcon extends StatelessWidget {
+  const _GoogleLogoIcon({this.size = 18});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(painter: _GoogleLogoPainter()),
+    );
+  }
+}
+
+class _GoogleLogoPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.width;
+    final stroke = s * 0.21;
+    final rect = Rect.fromLTWH(
+      stroke / 2,
+      stroke / 2,
+      s - stroke,
+      s - stroke,
+    );
+
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..strokeCap = StrokeCap.butt;
+
+    // Red top-left arc
+    paint.color = const Color(0xFFEA4335);
+    canvas.drawArc(rect, -2.55, 1.85, false, paint);
+
+    // Yellow left arc
+    paint.color = const Color(0xFFFBBC05);
+    canvas.drawArc(rect, 2.55, 1.18, false, paint);
+
+    // Green bottom arc
+    paint.color = const Color(0xFF34A853);
+    canvas.drawArc(rect, 0.72, 1.85, false, paint);
+
+    // Blue right arc
+    paint.color = const Color(0xFF4285F4);
+    canvas.drawArc(rect, -0.04, 0.80, false, paint);
+
+    // Blue horizontal crossbar of the "G"
+    final barPaint = Paint()
+      ..color = const Color(0xFF4285F4)
+      ..style = PaintingStyle.fill;
+    final barHeight = stroke * 0.96;
+    canvas.drawRect(
+      Rect.fromLTWH(
+        s * 0.50,
+        (s - barHeight) / 2,
+        s * 0.47,
+        barHeight,
+      ),
+      barPaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

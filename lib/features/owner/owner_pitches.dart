@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
+import '../../core/location/location_service.dart';
 import '../../core/theme/tokens.dart';
 import '../../core/utils/format.dart';
 import '../../data/models.dart';
@@ -59,7 +62,10 @@ class PitchesTab extends StatelessWidget {
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
-                                Image.asset(p.images.first, fit: BoxFit.cover),
+                                PitchPhoto(
+                                  source: p.images.firstOrNull,
+                                  fit: BoxFit.cover,
+                                ),
                                 Container(
                                   decoration: BoxDecoration(
                                     gradient: LinearGradient(
@@ -305,6 +311,18 @@ class PitchesTab extends StatelessWidget {
   }
 }
 
+class _DraftPitchPhoto {
+  const _DraftPitchPhoto({
+    this.url,
+    this.bytes,
+    this.storagePath,
+  });
+
+  final String? url;
+  final Uint8List? bytes;
+  final String? storagePath;
+}
+
 class PitchFormScreen extends StatefulWidget {
   const PitchFormScreen({super.key, this.id, required this.nav});
   final String? id;
@@ -315,13 +333,32 @@ class PitchFormScreen extends StatefulWidget {
 }
 
 class _PitchFormScreenState extends State<PitchFormScreen> {
+  static const Map<String, (double lat, double lng)> _cityCoords = {
+    'Casablanca': (33.5731, -7.5898),
+    'Rabat': (34.0209, -6.8416),
+    'Marrakech': (31.6295, -7.9811),
+    'Tangier': (35.7595, -5.8340),
+    'Tetouan': (35.5889, -5.3626),
+    'Agadir': (30.4278, -9.5981),
+    'Fes': (34.0181, -5.0078),
+    'Meknes': (33.8935, -5.5547),
+    'Oujda': (34.6814, -1.9086),
+    'Kenitra': (34.2610, -6.5802),
+  };
+
+  final MapTilerMapController _mapCtrl = MapTilerMapController();
   late Pitch _d;
+  late List<_DraftPitchPhoto> _photos;
   late bool _publish;
+  late String _draftKey;
+  double? _pinLat;
+  double? _pinLng;
   bool _uploading = false;
-  String? _gps;
+  bool _locating = false;
+  bool _saving = false;
+  String? _saveError;
   bool _isEdit = false;
   PitchStatus? _existingStatus;
-  Timer? _uploadTimer;
 
   @override
   void initState() {
@@ -330,11 +367,17 @@ class _PitchFormScreenState extends State<PitchFormScreen> {
     final existing = widget.id != null ? s.maybePitchById(widget.id!) : null;
     _isEdit = existing != null;
     _existingStatus = existing?.status;
+    _draftKey = existing?.id ?? 'draft_${DateTime.now().millisecondsSinceEpoch}';
+
+    final defaultCity = s.business.city.trim().isNotEmpty
+        ? s.business.city.trim()
+        : (s.profile.city.trim().isNotEmpty ? s.profile.city.trim() : 'Casablanca');
+
     _d = existing ??
         Pitch(
           id: s.newId('p'),
           name: '',
-          city: s.business.city,
+          city: defaultCity,
           area: '',
           address: s.business.address,
           format: PitchFormat.f5v5,
@@ -345,36 +388,156 @@ class _PitchFormScreenState extends State<PitchFormScreen> {
           peakFrom: 19,
           rating: 0,
           reviewCount: 0,
-          distance: 2.4,
-          images: const [AppImages.casablanca],
+          distance: 0,
+          images: const [],
           facilities: const ['Floodlights', 'Changing rooms'],
           open: '09:00',
           close: '00:00',
           description: '',
           status: PitchStatus.pending,
           tenantId: s.activeTenantId,
-          x: 55,
-          y: 48,
-          phone: s.business.phone,
+          x: 50,
+          y: 50,
         );
+
+    _photos = [
+      for (final url in _d.images) _DraftPitchPhoto(url: url),
+    ];
     _publish = existing != null ? existing.status != PitchStatus.draft : true;
-    _gps = existing != null ? '33.5951° N, 7.6328° W' : null;
+
+    if (existing != null && existing.lat != null && existing.lng != null) {
+      _pinLat = existing.lat;
+      _pinLng = existing.lng;
+    } else if (s.userLat != null && s.userLng != null) {
+      _pinLat = s.userLat;
+      _pinLng = s.userLng;
+    } else {
+      final c = _cityCoords[_d.city] ?? (33.5731, -7.5898);
+      _pinLat = c.$1;
+      _pinLng = c.$2;
+    }
   }
 
-  @override
-  void dispose() {
-    _uploadTimer?.cancel();
-    super.dispose();
+  Future<void> _importPhotos(AppStore s) async {
+    if (_uploading || _photos.length >= 6) return;
+    final picker = ImagePicker();
+    List<XFile> picked = const [];
+    try {
+      picked = await picker.pickMultiImage(
+        maxWidth: 1600,
+        maxHeight: 1200,
+        imageQuality: 84,
+      );
+    } catch (_) {
+      final single = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        maxHeight: 1200,
+        imageQuality: 84,
+      );
+      if (single != null) picked = [single];
+    }
+    if (picked.isEmpty || !mounted) return;
+
+    final remaining = 6 - _photos.length;
+    final batch = picked.take(remaining).toList();
+    setState(() => _uploading = true);
+
+    try {
+      for (final file in batch) {
+        final bytes = await file.readAsBytes();
+        if (bytes.isEmpty) continue;
+        final parts = file.name.split('.');
+        final ext = parts.length > 1 ? parts.last : 'jpg';
+        final uploaded = await s.uploadPitchPhoto(
+          pitchKey: _draftKey,
+          bytes: bytes,
+          extension: ext,
+        );
+        if (!mounted) return;
+        setState(() {
+          _photos.add(
+            _DraftPitchPhoto(
+              url: uploaded.publicUrl,
+              bytes: bytes,
+              storagePath: uploaded.storagePath.isNotEmpty
+                  ? uploaded.storagePath
+                  : null,
+            ),
+          );
+          _syncDraftImages();
+        });
+      }
+      if (mounted) {
+        s.toast(
+          batch.length == 1
+              ? 'Photo imported & uploaded'
+              : '${batch.length} photos imported & uploaded',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        s.toast('Could not upload photo: $e', ToastTone.error);
+      }
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final s = context.read<AppStore>();
-    final valid = _d.name.trim().length > 2 &&
-        _d.images.isNotEmpty &&
-        _d.address.trim().length > 2;
+  void _syncDraftImages() {
+    _d = _d.copyWith(
+      images: [
+        for (final p in _photos)
+          if ((p.url ?? '').isNotEmpty) p.url!,
+      ],
+    );
+  }
 
-    void save() {
+  Future<void> _locateMe(AppStore s) async {
+    if (_locating) return;
+    setState(() => _locating = true);
+    try {
+      final detected = await LocationService.detectCurrentLocation();
+      if (!mounted) return;
+      if (detected != null && detected.error == null) {
+        setState(() {
+          _pinLat = detected.lat;
+          _pinLng = detected.lng;
+          if (detected.hasCity) {
+            _d = _d.copyWith(city: detected.city!);
+          }
+        });
+        _mapCtrl.moveTo(detected.lat, detected.lng, zoom: 15.2);
+        s.toast(
+          detected.hasCity
+              ? 'Pinned at your GPS location (${detected.city})'
+              : 'Pinned at your GPS location',
+        );
+      } else {
+        s.toast(
+          detected?.error ?? 'Could not detect GPS location.',
+          ToastTone.error,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  void _onMapTap(double lat, double lng) {
+    setState(() {
+      _pinLat = lat;
+      _pinLng = lng;
+    });
+  }
+
+  Future<void> _save(AppStore s) async {
+    if (_saving) return;
+    setState(() {
+      _saving = true;
+      _saveError = null;
+    });
+    try {
       final PitchStatus status = !_publish
           ? PitchStatus.draft
           : _existingStatus == PitchStatus.published
@@ -382,24 +545,74 @@ class _PitchFormScreenState extends State<PitchFormScreen> {
               : PitchStatus.pending;
       final area = _d.area.isNotEmpty
           ? _d.area
-          : _d.address.split(',').last.trim();
-      s.savePitch(
-        _d.copyWith(
-          status: status,
-          area: area,
-          submittedAt: DateTime.now().millisecondsSinceEpoch,
-        ),
-        !_isEdit,
+          : (_d.address.contains(',')
+              ? _d.address.split(',').last.trim()
+              : _d.city);
+
+      final uploadedImages = <({String storagePath, String publicUrl})>[
+        for (final p in _photos)
+          if ((p.storagePath ?? '').isNotEmpty && (p.url ?? '').isNotEmpty)
+            (storagePath: p.storagePath!, publicUrl: p.url!),
+      ];
+
+      final toSave = _d.copyWith(
+        status: status,
+        area: area,
+        lat: _pinLat,
+        lng: _pinLng,
+        images: [
+          for (final p in _photos)
+            if ((p.url ?? '').isNotEmpty) p.url!,
+        ],
+        submittedAt: DateTime.now().millisecondsSinceEpoch,
       );
+
+      await s.savePitchToSupabase(
+        pitch: toSave,
+        isNew: !_isEdit,
+        uploadedImages: uploadedImages,
+        submitForReview: _publish,
+      );
+
+      if (!mounted) return;
       s.toast(
         status == PitchStatus.pending
-            ? 'Submitted for review · usually live within 24h'
+            ? 'Pitch saved with map pin & submitted for review'
             : status == PitchStatus.draft
-                ? 'Saved as draft'
-                : 'Pitch updated',
+                ? 'Pitch saved as draft'
+                : 'Pitch updated on marketplace map',
       );
       widget.nav.pop();
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saveError = e.toString().replaceFirst('Exception: ', '');
+          _saving = false;
+        });
+      }
     }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.read<AppStore>();
+    final cityOptions = [
+      ...cities,
+      if (_d.city.trim().isNotEmpty && !cities.contains(_d.city.trim()))
+        _d.city.trim(),
+    ];
+    final selectedCity =
+        cityOptions.contains(_d.city) ? _d.city : cityOptions.first;
+    final hasPin = _pinLat != null && _pinLng != null;
+    final valid = _d.name.trim().length > 2 &&
+        _photos.isNotEmpty &&
+        _d.address.trim().length > 2 &&
+        hasPin &&
+        !_uploading &&
+        !_saving;
+
+    final mapLat = _pinLat ?? (_cityCoords[selectedCity]?.$1 ?? 33.5731);
+    final mapLng = _pinLng ?? (_cityCoords[selectedCity]?.$2 ?? -7.5898);
 
     return Screen(
       animate: ScreenAnimation.pushIn,
@@ -407,13 +620,16 @@ class _PitchFormScreenState extends State<PitchFormScreen> {
         child: PgButton(
           full: true,
           size: PgButtonSize.lg,
-          onPressed: valid ? save : null,
+          loading: _saving,
+          onPressed: valid ? () => _save(s) : null,
           child: Text(
-            _isEdit
-                ? 'Save changes'
-                : _publish
-                    ? 'Submit for review'
-                    : 'Save draft',
+            _saving
+                ? 'Saving pitch…'
+                : _isEdit
+                    ? 'Save changes'
+                    : _publish
+                        ? 'Submit for review'
+                        : 'Save draft',
           ),
         ),
       ),
@@ -423,73 +639,351 @@ class _PitchFormScreenState extends State<PitchFormScreen> {
           subtitle: _isEdit ? _d.name : null,
           onBack: widget.nav.pop,
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              FormBlock(
-                title: 'Photos',
-                hint: 'Add at least 1 photo. The first is your cover.',
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  GridView.count(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    crossAxisCount: 3,
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
+                  FormBlock(
+                    title: 'Pitch photos',
+                    hint:
+                        'Import up to 6 real photos from your device. Tap any photo to set it as Cover.',
                     children: [
-                      for (int i = 0; i < _d.images.length; i++)
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Image.asset(_d.images[i], fit: BoxFit.cover),
-                              if (i == 0)
-                                Positioned(
-                                  left: 6,
-                                  bottom: 6,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color:
-                                          AppColors.ink.withValues(alpha: 0.8),
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: const Text(
-                                      'Cover',
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w600,
-                                        color: AppColors.fg,
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final cols = constraints.maxWidth >= 520 ? 3 : 2;
+                          return GridView.builder(
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            itemCount: _photos.length +
+                                (_photos.length < 6 ? 1 : 0),
+                            gridDelegate:
+                                SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: cols,
+                              mainAxisSpacing: 10,
+                              crossAxisSpacing: 10,
+                              childAspectRatio: 1.25,
+                            ),
+                            itemBuilder: (_, i) {
+                              if (i == _photos.length) {
+                                return Material(
+                                  color: Colors.transparent,
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(14),
+                                    onTap: () => _importPhotos(s),
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        color: AppColors.surface,
+                                        borderRadius: BorderRadius.circular(14),
+                                        border: Border.all(
+                                          color: AppColors.lime
+                                              .withValues(alpha: 0.35),
+                                        ),
+                                      ),
+                                      child: Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          if (_uploading)
+                                            const SizedBox(
+                                              width: 22,
+                                              height: 22,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: AppColors.lime,
+                                              ),
+                                            )
+                                          else
+                                            const Icon(
+                                              LucideIcons.imagePlus,
+                                              size: 24,
+                                              color: AppColors.lime,
+                                            ),
+                                          const SizedBox(height: 6),
+                                          Text(
+                                            _uploading
+                                                ? 'Uploading…'
+                                                : 'Import photos',
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              color: AppColors.fg,
+                                            ),
+                                          ),
+                                          Text(
+                                            '${_photos.length}/6 added',
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              color: AppColors.muted,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   ),
-                                ),
-                              Positioned(
-                                right: 6,
-                                top: 6,
+                                );
+                              }
+
+                              final photo = _photos[i];
+                              return ClipRRect(
+                                borderRadius: BorderRadius.circular(14),
                                 child: GestureDetector(
-                                  onTap: () => setState(() {
-                                    final list = [..._d.images]..removeAt(i);
-                                    _d = _d.copyWith(images: list);
-                                  }),
-                                  child: Container(
-                                    width: 24,
-                                    height: 24,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
+                                  onTap: i == 0
+                                      ? null
+                                      : () => setState(() {
+                                            final moved = _photos.removeAt(i);
+                                            _photos.insert(0, moved);
+                                            _syncDraftImages();
+                                          }),
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      PitchPhoto(
+                                        source: photo.url,
+                                        bytes: photo.bytes,
+                                        fit: BoxFit.cover,
+                                      ),
+                                      Positioned(
+                                        left: 8,
+                                        bottom: 8,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: i == 0
+                                                ? AppColors.lime
+                                                : AppColors.ink
+                                                    .withValues(alpha: 0.8),
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                          ),
+                                          child: Text(
+                                            i == 0 ? 'Cover' : 'Set cover',
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w700,
+                                              color: i == 0
+                                                  ? AppColors.ink
+                                                  : AppColors.fg,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      Positioned(
+                                        right: 6,
+                                        top: 6,
+                                        child: GestureDetector(
+                                          onTap: () => setState(() {
+                                            _photos.removeAt(i);
+                                            _syncDraftImages();
+                                          }),
+                                          child: Container(
+                                            width: 26,
+                                            height: 26,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: AppColors.ink
+                                                  .withValues(alpha: 0.85),
+                                            ),
+                                            alignment: Alignment.center,
+                                            child: const Icon(
+                                              LucideIcons.x,
+                                              size: 14,
+                                              color: AppColors.fg,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 28),
+                  FormBlock(
+                    title: 'Basics',
+                    children: [
+                      Field(
+                        label: 'Pitch name',
+                        placeholder: 'e.g. Atlas Football — Pitch C',
+                        value: _d.name,
+                        onChanged: (v) =>
+                            setState(() => _d = _d.copyWith(name: v)),
+                      ),
+                      TextArea(
+                        label: 'Description',
+                        value: _d.description,
+                        onChanged: (v) =>
+                            setState(() => _d = _d.copyWith(description: v)),
+                        placeholder: 'Surface, lighting, what makes it special…',
+                        rows: 3,
+                      ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Format',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                              color: AppColors.fg.withValues(alpha: 0.85),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final f in formats)
+                                PgChip(
+                                  active: _d.format == f,
+                                  onTap: () => setState(
+                                      () => _d = _d.copyWith(format: f)),
+                                  child: Text(f.label),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                      PgSelect(
+                        label: 'Surface',
+                        value: _d.surface,
+                        onChanged: (v) =>
+                            setState(() => _d = _d.copyWith(surface: v)),
+                        options: const [
+                          'Synthetic turf',
+                          'FIFA Quality synthetic',
+                          'Hybrid synthetic',
+                          'Indoor synthetic',
+                          'Natural grass',
+                        ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 28),
+                  FormBlock(
+                    title: 'Pitch location on map',
+                    hint:
+                        'Tap anywhere on the map or drag the green marker to pinpoint your pitch. Players will see this exact pin on Explore.',
+                    children: [
+                      PgSelect(
+                        label: 'City',
+                        value: selectedCity,
+                        onChanged: (v) {
+                          final c = _cityCoords[v];
+                          setState(() {
+                            _d = _d.copyWith(city: v);
+                            if (c != null) {
+                              _pinLat = c.$1;
+                              _pinLng = c.$2;
+                            }
+                          });
+                          if (c != null) {
+                            _mapCtrl.moveTo(c.$1, c.$2, zoom: 13.0);
+                          }
+                        },
+                        options: cityOptions,
+                      ),
+                      Field(
+                        label: 'Address / neighborhood',
+                        icon: LucideIcons.mapPin,
+                        placeholder: 'e.g. Avenue Mohammed V, Hay Salam',
+                        value: _d.address,
+                        onChanged: (v) =>
+                            setState(() => _d = _d.copyWith(address: v)),
+                      ),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(16),
+                        child: Container(
+                          height: 248,
+                          decoration: BoxDecoration(
+                            border: Border.all(
+                              color: AppColors.lime.withValues(alpha: 0.25),
+                            ),
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              MapTilerMapView(
+                                centerLat: mapLat,
+                                centerLng: mapLng,
+                                zoom: 13.8,
+                                controller: _mapCtrl,
+                                onMapTap: _onMapTap,
+                                markers: [
+                                  MapTilerMarker(
+                                    id: 'pitch-pin',
+                                    lat: mapLat,
+                                    lng: mapLng,
+                                    isPin: true,
+                                    selected: true,
+                                  ),
+                                ],
+                              ),
+                              Positioned(
+                                left: 10,
+                                top: 10,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.ink.withValues(alpha: 0.88),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
                                       color:
-                                          AppColors.ink.withValues(alpha: 0.8),
+                                          AppColors.lime.withValues(alpha: 0.4),
                                     ),
-                                    alignment: Alignment.center,
-                                    child: const Icon(
-                                      LucideIcons.x,
-                                      size: 13,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        LucideIcons.mapPin,
+                                        size: 13,
+                                        color: AppColors.lime,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        '${mapLat.toStringAsFixed(5)}, ${mapLng.toStringAsFixed(5)}',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: AppColors.fg,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                left: 10,
+                                bottom: 10,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.ink.withValues(alpha: 0.82),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: const Text(
+                                    'Tap map or drag pin to move',
+                                    style: TextStyle(
+                                      fontSize: 11,
                                       color: AppColors.fg,
                                     ),
                                   ),
@@ -498,284 +992,155 @@ class _PitchFormScreenState extends State<PitchFormScreen> {
                             ],
                           ),
                         ),
-                      if (_d.images.length < 6)
-                        GestureDetector(
-                          onTap: () {
-                            if (_uploading) return;
-                            setState(() => _uploading = true);
-                            _uploadTimer = Timer(
-                              const Duration(milliseconds: 700),
-                              () {
-                                if (!mounted) return;
-                                final next = AppImages.photoLibrary[
-                                    _d.images.length %
-                                        AppImages.photoLibrary.length];
-                                setState(() {
-                                  _uploading = false;
-                                  _d = _d.copyWith(
-                                    images: [..._d.images, next],
-                                  );
-                                });
-                              },
-                            );
-                          },
-                          child: Container(
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: AppColors.line),
-                            ),
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                if (_uploading)
-                                  const SizedBox(
-                                    width: 22,
-                                    height: 22,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: AppColors.muted,
-                                    ),
-                                  )
-                                else
-                                  const Icon(
-                                    LucideIcons.imagePlus,
-                                    size: 22,
-                                    color: AppColors.muted,
-                                  ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  _uploading ? 'Uploading' : 'Add photo',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: AppColors.muted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 28),
-              FormBlock(
-                title: 'Basics',
-                children: [
-                  Field(
-                    label: 'Pitch name',
-                    placeholder: 'e.g. Atlas Football — Pitch C',
-                    value: _d.name,
-                    onChanged: (v) => setState(() => _d = _d.copyWith(name: v)),
-                  ),
-                  TextArea(
-                    label: 'Description',
-                    value: _d.description,
-                    onChanged: (v) =>
-                        setState(() => _d = _d.copyWith(description: v)),
-                    placeholder: 'Surface, lighting, what makes it special…',
-                    rows: 3,
-                  ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Format',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                          color: AppColors.fg.withValues(alpha: 0.85),
+                      ),
+                      PgButton(
+                        variant: PgButtonVariant.outline,
+                        full: true,
+                        icon: LucideIcons.locateFixed,
+                        loading: _locating,
+                        onPressed: () => _locateMe(s),
+                        child: Text(
+                          _locating
+                              ? 'Detecting your GPS location…'
+                              : 'Pin my current GPS location',
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      GridView.count(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        crossAxisCount: 4,
-                        mainAxisSpacing: 8,
-                        crossAxisSpacing: 8,
-                        childAspectRatio: 2.1,
+                    ],
+                  ),
+                  const SizedBox(height: 28),
+                  FormBlock(
+                    title: 'Facilities',
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
                         children: [
-                          for (final f in formats)
+                          for (final fc in facilities)
                             PgChip(
-                              active: _d.format == f,
-                              onTap: () =>
-                                  setState(() => _d = _d.copyWith(format: f)),
-                              child: Text(f.label),
+                              icon: facilityIcon[fc],
+                              active: _d.facilities.contains(fc),
+                              onTap: () => setState(() {
+                                final next = _d.facilities.contains(fc)
+                                    ? _d.facilities
+                                        .where((x) => x != fc)
+                                        .toList()
+                                    : [..._d.facilities, fc];
+                                _d = _d.copyWith(facilities: next);
+                              }),
+                              child: Text(fc),
                             ),
                         ],
                       ),
                     ],
                   ),
-                  PgSelect(
-                    label: 'Surface',
-                    value: _d.surface,
-                    onChanged: (v) =>
-                        setState(() => _d = _d.copyWith(surface: v)),
-                    options: const [
-                      'Synthetic turf',
-                      'FIFA Quality synthetic',
-                      'Hybrid synthetic',
-                      'Indoor synthetic',
-                      'Natural grass',
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 28),
-              FormBlock(
-                title: 'Location',
-                children: [
-                  PgSelect(
-                    label: 'City',
-                    value: _d.city,
-                    onChanged: (v) =>
-                        setState(() => _d = _d.copyWith(city: v)),
-                    options: cities,
-                  ),
-                  Field(
-                    label: 'Address',
-                    icon: LucideIcons.mapPin,
-                    value: _d.address,
-                    onChanged: (v) =>
-                        setState(() => _d = _d.copyWith(address: v)),
-                  ),
-                  const MiniMap(height: 144),
-                  PgButton(
-                    variant: PgButtonVariant.outline,
-                    full: true,
-                    icon: LucideIcons.locate,
-                    onPressed: () =>
-                        setState(() => _gps = '33.5951° N, 7.6328° W'),
-                    child: Text(
-                      _gps != null
-                          ? 'GPS pinned · $_gps'
-                          : 'Pin current GPS location',
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 28),
-              FormBlock(
-                title: 'Facilities',
-                children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                  const SizedBox(height: 28),
+                  FormBlock(
+                    title: 'Prices per hour',
                     children: [
-                      for (final fc in facilities)
-                        PgChip(
-                          icon: facilityIcon[fc],
-                          active: _d.facilities.contains(fc),
-                          onTap: () => setState(() {
-                            final next = _d.facilities.contains(fc)
-                                ? _d.facilities.where((x) => x != fc).toList()
-                                : [..._d.facilities, fc];
-                            _d = _d.copyWith(facilities: next);
-                          }),
-                          child: Text(fc),
+                      PgCard(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Column(
+                          children: [
+                            _priceRow(
+                              'Off-peak',
+                              _d.price,
+                              (v) => setState(() => _d = _d.copyWith(price: v)),
+                            ),
+                            _priceRow(
+                              'Peak (evenings)',
+                              _d.peakPrice,
+                              (v) => setState(
+                                  () => _d = _d.copyWith(peakPrice: v)),
+                            ),
+                            _priceRow(
+                              'Weekend',
+                              _d.weekendPrice,
+                              (v) => setState(
+                                  () => _d = _d.copyWith(weekendPrice: v)),
+                              isLast: true,
+                            ),
+                          ],
                         ),
+                      ),
                     ],
                   ),
-                ],
-              ),
-              const SizedBox(height: 28),
-              FormBlock(
-                title: 'Prices per hour',
-                children: [
+                  const SizedBox(height: 28),
+                  FormBlock(
+                    title: 'Opening hours',
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: PgSelect(
+                              label: 'Opens',
+                              value: _d.open,
+                              onChanged: (v) =>
+                                  setState(() => _d = _d.copyWith(open: v)),
+                              options: hourOptions.sublist(
+                                  0, hourOptions.length - 1),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: PgSelect(
+                              label: 'Closes',
+                              value: _d.close,
+                              onChanged: (v) =>
+                                  setState(() => _d = _d.copyWith(close: v)),
+                              options: hourOptions.sublist(1),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 28),
                   PgCard(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Column(
+                    padding: const EdgeInsets.all(16),
+                    child: Row(
                       children: [
-                        _priceRow(
-                          'Off-peak',
-                          _d.price,
-                          (v) => setState(() => _d = _d.copyWith(price: v)),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Publish on marketplace',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.fg,
+                                ),
+                              ),
+                              Text(
+                                _existingStatus == PitchStatus.published
+                                    ? 'Visible to players on Explore map now'
+                                    : 'New listings are verified by our team first',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.muted,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        _priceRow(
-                          'Peak (evenings)',
-                          _d.peakPrice,
-                          (v) =>
-                              setState(() => _d = _d.copyWith(peakPrice: v)),
-                        ),
-                        _priceRow(
-                          'Weekend',
-                          _d.weekendPrice,
-                          (v) =>
-                              setState(() => _d = _d.copyWith(weekendPrice: v)),
-                          isLast: true,
+                        Toggle(
+                          on: _publish,
+                          onChanged: (v) => setState(() => _publish = v),
                         ),
                       ],
                     ),
                   ),
-                ],
-              ),
-              const SizedBox(height: 28),
-              FormBlock(
-                title: 'Opening hours',
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: PgSelect(
-                          label: 'Opens',
-                          value: _d.open,
-                          onChanged: (v) =>
-                              setState(() => _d = _d.copyWith(open: v)),
-                          options: hourOptions.sublist(0, hourOptions.length - 1),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: PgSelect(
-                          label: 'Closes',
-                          value: _d.close,
-                          onChanged: (v) =>
-                              setState(() => _d = _d.copyWith(close: v)),
-                          options: hourOptions.sublist(1),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 28),
-              PgCard(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Publish on marketplace',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.fg,
-                            ),
-                          ),
-                          Text(
-                            _existingStatus == PitchStatus.published
-                                ? 'Visible to players now'
-                                : 'New listings are verified by our team first',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: AppColors.muted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Toggle(
-                      on: _publish,
-                      onChanged: (v) => setState(() => _publish = v),
+                  if (_saveError != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      _saveError!,
+                      style:
+                          const TextStyle(fontSize: 12.5, color: AppColors.bad),
                     ),
                   ],
-                ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ],

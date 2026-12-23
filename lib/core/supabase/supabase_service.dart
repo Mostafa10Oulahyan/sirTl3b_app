@@ -40,7 +40,7 @@ class SupabaseService {
     try {
       await Supabase.initialize(
         url: Env.supabaseUrl,
-        anonKey: Env.supabasePublishableKey,
+        publishableKey: Env.supabasePublishableKey,
         accessToken: () async => await clerkAuth.getSessionToken(),
       );
       _client = Supabase.instance.client;

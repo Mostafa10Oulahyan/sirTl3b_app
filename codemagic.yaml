@@ -1,19 +1,22 @@
-
 workflows:
-  ios-simulator:
-    name: Flutter iOS Simulator Build
-    max_build_duration: 120
+  ios-unsigned-ipa:
+    name: SIR TL3B iOS Unsigned IPA (Sideloadly)
+    max_build_duration: 60
     instance_type: mac_mini_m2
 
     environment:
       flutter: stable
       xcode: latest
       cocoapods: default
+      # 1. In Codemagic > App settings > Environment variables, create group "sirtl3b_public"
+      #    with PUBLIC client keys only (NEVER server secrets):
+      #    CLERK_PUBLISHABLE_KEY, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, MAPTILER_API_KEY,
+      #    WEBRTC_TURN_URL, WEBRTC_TURN_USERNAME, WEBRTC_TURN_CREDENTIAL
+      # 2. Uncomment the 2 lines below AFTER creating the group:
+      groups:
+         - sirtl3b_public
 
     scripts:
-      - name: Check Flutter
-        script: flutter doctor -v
-
       - name: Prepare env assets
         script: |
           [ -f .env ] || cp .env.example .env
@@ -21,6 +24,79 @@ workflows:
             target="${f%.example}"
             [ -f "$target" ] || cp "$f" "$target"
           done
+          # Inject public keys from Codemagic environment variables (never server secrets!)
+          set_key() { # file key value
+            [ -z "$3" ] && return 0
+            if grep -q "^$2=" "$1"; then
+              sed -i '' "s|^$2=.*|$2=$3|" "$1"
+            else
+              echo "$2=$3" >> "$1"
+            fi
+          }
+          set_key env/auth.env     CLERK_PUBLISHABLE_KEY    "$CLERK_PUBLISHABLE_KEY"
+          set_key env/supabase.env SUPABASE_URL             "$SUPABASE_URL"
+          set_key env/supabase.env SUPABASE_PUBLISHABLE_KEY "$SUPABASE_PUBLISHABLE_KEY"
+          set_key env/maps.env     MAPTILER_API_KEY         "$MAPTILER_API_KEY"
+          set_key env/calls.env    WEBRTC_TURN_URL          "$WEBRTC_TURN_URL"
+          set_key env/calls.env    WEBRTC_TURN_USERNAME     "$WEBRTC_TURN_USERNAME"
+          set_key env/calls.env    WEBRTC_TURN_CREDENTIAL   "$WEBRTC_TURN_CREDENTIAL"
+
+      - name: Get Flutter packages
+        script: flutter pub get
+
+      - name: Install iOS CocoaPods
+        script: |
+          cd ios
+          pod install --repo-update
+
+      - name: Build Unsigned iOS IPA
+        script: |
+          flutter build ios --release --no-codesign
+          rm -rf build/ios/ipa
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa
+          zip -r sirtl3b-unsigned.ipa Payload
+
+    artifacts:
+      - build/ios/ipa/sirtl3b-unsigned.ipa
+      - /tmp/xcodebuild_logs/*.log
+
+  ios-simulator:
+    name: Flutter iOS Simulator Build
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+      # groups:
+      #   - sirtl3b_public
+
+    scripts:
+      - name: Prepare env assets
+        script: |
+          [ -f .env ] || cp .env.example .env
+          for f in env/*.env.example; do
+            target="${f%.example}"
+            [ -f "$target" ] || cp "$f" "$target"
+          done
+          set_key() {
+            [ -z "$3" ] && return 0
+            if grep -q "^$2=" "$1"; then
+              sed -i '' "s|^$2=.*|$2=$3|" "$1"
+            else
+              echo "$2=$3" >> "$1"
+            fi
+          }
+          set_key env/auth.env     CLERK_PUBLISHABLE_KEY    "$CLERK_PUBLISHABLE_KEY"
+          set_key env/supabase.env SUPABASE_URL             "$SUPABASE_URL"
+          set_key env/supabase.env SUPABASE_PUBLISHABLE_KEY "$SUPABASE_PUBLISHABLE_KEY"
+          set_key env/maps.env     MAPTILER_API_KEY         "$MAPTILER_API_KEY"
+          set_key env/calls.env    WEBRTC_TURN_URL          "$WEBRTC_TURN_URL"
+          set_key env/calls.env    WEBRTC_TURN_USERNAME     "$WEBRTC_TURN_USERNAME"
+          set_key env/calls.env    WEBRTC_TURN_CREDENTIAL   "$WEBRTC_TURN_CREDENTIAL"
 
       - name: Get Flutter dependencies
         script: flutter pub get

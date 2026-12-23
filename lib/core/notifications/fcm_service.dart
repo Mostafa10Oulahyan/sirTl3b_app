@@ -117,6 +117,7 @@ class LiveFirebaseMessagingGateway implements FcmMessagingGateway {
   StreamSubscription<String>? _tokenSub;
   StreamSubscription<RemoteMessage>? _fgSub;
   StreamSubscription<RemoteMessage>? _tapSub;
+  String? _latestRegisteredToken;
   bool _ready = false;
 
   @override
@@ -155,9 +156,10 @@ class LiveFirebaseMessagingGateway implements FcmMessagingGateway {
         sound: true,
       );
 
-      _tokenSub = FirebaseMessaging.instance.onTokenRefresh.listen(
-        _tokenRefreshCtrl.add,
-      );
+      _tokenSub = FirebaseMessaging.instance.onRegistered.listen((token) {
+        _latestRegisteredToken = token;
+        _tokenRefreshCtrl.add(token);
+      });
       _fgSub = FirebaseMessaging.onMessage.listen((msg) {
         _foregroundCtrl.add(PushNotificationPayload.fromRemoteMessage(msg));
       });
@@ -189,12 +191,22 @@ class LiveFirebaseMessagingGateway implements FcmMessagingGateway {
   @override
   Future<String?> getToken() async {
     if (!_ready) return null;
+    if (_latestRegisteredToken != null && _latestRegisteredToken!.isNotEmpty) {
+      return _latestRegisteredToken;
+    }
+    final nextRegistered = FirebaseMessaging.instance.onRegistered.first.timeout(
+      const Duration(seconds: 10),
+      onTimeout: () => _latestRegisteredToken ?? '',
+    );
     if (kIsWeb && Env.firebaseWebVapidKey.isNotEmpty) {
-      return FirebaseMessaging.instance.getToken(
+      await FirebaseMessaging.instance.register(
         vapidKey: Env.firebaseWebVapidKey,
       );
+    } else {
+      await FirebaseMessaging.instance.register();
     }
-    return FirebaseMessaging.instance.getToken();
+    final resolved = await nextRegistered;
+    return resolved.isEmpty ? _latestRegisteredToken : resolved;
   }
 
   @override
@@ -208,7 +220,8 @@ class LiveFirebaseMessagingGateway implements FcmMessagingGateway {
   @override
   Future<void> deleteToken() async {
     if (!_ready) return;
-    await FirebaseMessaging.instance.deleteToken();
+    _latestRegisteredToken = null;
+    await FirebaseMessaging.instance.unregister();
   }
 
   @override
@@ -302,17 +315,16 @@ class FcmService extends ChangeNotifier {
     FcmMessagingGateway? gateway,
     this.onForegroundNotification,
     this.onNavigateFromNotificationTap,
-    String? platformOverride,
+    this.platformOverride,
     this.deviceName = 'SIR TL3B Mobile',
-  })  : _gateway = gateway ??
+  }) : _gateway = gateway ??
             (Env.pushEnabled && !Env.useMockData
                 ? LiveFirebaseMessagingGateway()
-                : MockFcmMessagingGateway()),
-        _platformOverride = platformOverride;
+                : MockFcmMessagingGateway());
 
   final DeviceRepository deviceRepository;
   final FcmMessagingGateway _gateway;
-  final String? _platformOverride;
+  final String? platformOverride;
   final String deviceName;
 
   void Function(PushNotificationPayload payload)? onForegroundNotification;
@@ -341,7 +353,7 @@ class FcmService extends ChangeNotifier {
   String? get lastTappedRoute => _lastTappedRoute;
 
   String get currentPlatform {
-    if (_platformOverride != null) return _platformOverride;
+    if (platformOverride != null) return platformOverride!;
     if (kIsWeb) return 'web';
     return switch (defaultTargetPlatform) {
       TargetPlatform.iOS || TargetPlatform.macOS => 'ios',
@@ -440,7 +452,7 @@ class FcmService extends ChangeNotifier {
   }
 
   /// Registers the device's FCM token in Supabase `public.user_devices` for [user].
-  /// Requires [user.canAccessApp] (at least email OR phone verified).
+  /// Requires [user.canAccessApp] (verified Clerk email address).
   Future<DbUserDevice?> bindAuthenticatedUser(ClerkAuthUser user) async {
     if (!user.canAccessApp) return null;
     await initialize();

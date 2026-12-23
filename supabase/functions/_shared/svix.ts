@@ -1,5 +1,5 @@
 // Shared Svix HMAC-SHA256 webhook signature verifier (WebCrypto, zero external runtime dependencies).
-// Clerk signs all webhook requests (including `sms.created`, `user.created`, `user.updated`, `user.deleted`)
+// Clerk signs all user lifecycle webhook requests (`user.created`, `user.updated`, `user.deleted`)
 // using Svix headers: `svix-id`, `svix-timestamp`, and `svix-signature`.
 
 const TOLERANCE_SECONDS = 300; // 5 minutes replay window

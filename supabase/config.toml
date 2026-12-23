@@ -1,8 +1,8 @@
 # SIR TL3B — Supabase Project Configuration
 # Architecture:
-#   - Primary Auth: Clerk (Third-Party Auth JWT validation via JWKS)
-#   - SMS Delivery: Twilio (dispatched by clerk-webhook on Clerk's `sms.created` Svix event)
+#   - Primary Auth: Clerk ONLY (Email/Password, Clerk Email Verification, Google OAuth)
 #   - Push Notifications: Firebase Cloud Messaging HTTP v1 (dispatched by fcm-send)
+#   - No Phone Auth, no Phone OTP, no Twilio, and no SMS delivery.
 
 project_id = "sirtl3b"
 
@@ -33,12 +33,14 @@ enable_signup = false
 # PostgreSQL RLS and RPCs read `(select auth.jwt()) ->> 'sub'` (Clerk User ID `user_...`).
 [auth.third_party.clerk]
 enabled = true
-domain = "env(CLERK_FRONTEND_API_DOMAIN)"
+domain = "certain-man-6206.clerk.accounts.dev"
 
 # Edge Functions
 # Note: `verify_jwt = false` at the gateway because:
-#  - `clerk-webhook` authenticates requests via Svix HMAC-SHA256 headers (`CLERK_WEBHOOK_SIGNING_SECRET`).
-#  - `clerk-sync-profile` verifies Clerk Bearer JWTs directly against Clerk's JWKS / Backend API (`CLERK_SECRET_KEY`).
+#  - `clerk-webhook` authenticates Clerk user lifecycle webhooks (`user.created`, `user.updated`, `user.deleted`)
+#    via Svix HMAC-SHA256 headers (`CLERK_WEBHOOK_SIGNING_SECRET`).
+#  - `clerk-sync-profile`, `stripe-checkout`, and `send-staff-invitation` verify Clerk Bearer JWTs
+#    directly against Clerk's JWKS / Backend API.
 #  - `fcm-send` authenticates internal cron/worker calls via `SUPABASE_SERVICE_ROLE_KEY`.
 [functions.clerk-webhook]
 enabled = true
@@ -49,5 +51,17 @@ enabled = true
 verify_jwt = false
 
 [functions.fcm-send]
+enabled = true
+verify_jwt = false
+
+[functions.stripe-checkout]
+enabled = true
+verify_jwt = false
+
+[functions.send-staff-invitation]
+enabled = true
+verify_jwt = false
+
+[functions.call-notify]
 enabled = true
 verify_jwt = false

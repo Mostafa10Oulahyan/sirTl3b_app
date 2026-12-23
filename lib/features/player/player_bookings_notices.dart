@@ -641,7 +641,7 @@ class BookingDetailsScreen extends StatelessWidget {
                             ),
                           ),
                           Text(
-                            p.phone,
+                            '${p.area}, ${p.city}',
                             style: const TextStyle(
                               fontSize: 12,
                               color: AppColors.muted,
@@ -651,23 +651,55 @@ class BookingDetailsScreen extends StatelessWidget {
                       ),
                     ),
                     PgIconButton(
-                      icon: LucideIcons.phone,
-                      label: 'Call venue',
-                      onPressed: () =>
-                          s.toast('Calling ${p.phone}', ToastTone.info),
-                    ),
-                    const SizedBox(width: 8),
-                    PgIconButton(
-                      icon: LucideIcons.messageCircle,
-                      label: 'WhatsApp',
+                      icon: LucideIcons.navigation,
+                      label: 'Venue directions',
                       onPressed: () => s.toast(
-                        'Opening WhatsApp for ${p.name}',
+                        'Directions to ${p.address}, ${p.city}',
                         ToastTone.info,
+                      ),
+                    ),
+                    if (s.canActorCallBooking(b, Role.player)) ...[
+                      const SizedBox(width: 8),
+                      PgButton(
+                        size: PgButtonSize.sm,
+                        icon: LucideIcons.phoneCall,
+                        onPressed: () async {
+                          try {
+                            await s.startBookingCall(
+                              booking: b,
+                              actor: Role.player,
+                            );
+                            if (context.mounted) {
+                              await showVoiceCallSheet(context);
+                            }
+                          } catch (e) {
+                            s.toast(
+                              e.toString().replaceFirst('Exception: ', ''),
+                              ToastTone.error,
+                            );
+                          }
+                        },
+                        child: const Text('Call Owner'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (b.status == BookingStatus.pending) ...[
+                const SizedBox(height: 8),
+                const Row(
+                  children: [
+                    Icon(LucideIcons.info, size: 13, color: AppColors.muted),
+                    SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Voice call to the venue unlocks once your booking is accepted.',
+                        style: TextStyle(fontSize: 12, color: AppColors.muted),
                       ),
                     ),
                   ],
                 ),
-              ),
+              ],
               const SizedBox(height: 20),
               const Text(
                 'Status',

@@ -397,7 +397,11 @@ class VenueBookingDetails extends StatelessWidget {
                                 ),
                               ),
                               Text(
-                                b.customer.phone,
+                                b.customer.email.isNotEmpty
+                                    ? b.customer.email
+                                    : (b.source == BookingSource.walkIn
+                                        ? 'Walk-in reservation'
+                                        : 'Verified Clerk player'),
                                 style: const TextStyle(
                                   fontSize: 13,
                                   color: AppColors.muted,
@@ -407,24 +411,41 @@ class VenueBookingDetails extends StatelessWidget {
                           ),
                         ),
                         PgIconButton(
-                          icon: LucideIcons.phone,
-                          label: 'Call',
+                          icon: LucideIcons.bell,
+                          label: 'Notify player',
                           onPressed: () => s.toast(
-                            'Calling ${b.customer.phone}',
-                            ToastTone.info,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        PgIconButton(
-                          icon: LucideIcons.messageCircle,
-                          label: 'WhatsApp',
-                          onPressed: () => s.toast(
-                            'Opening WhatsApp for ${b.customer.name}',
+                            'Sent push notification to ${b.customer.name}',
                             ToastTone.info,
                           ),
                         ),
                       ],
                     ),
+                    if (s.canActorCallBooking(b, actor)) ...[
+                      const SizedBox(height: 12),
+                      PgButton(
+                        full: true,
+                        size: PgButtonSize.sm,
+                        variant: PgButtonVariant.outline,
+                        icon: LucideIcons.phoneCall,
+                        onPressed: () async {
+                          try {
+                            await s.startBookingCall(
+                              booking: b,
+                              actor: actor,
+                            );
+                            if (context.mounted) {
+                              await showVoiceCallSheet(context);
+                            }
+                          } catch (e) {
+                            s.toast(
+                              e.toString().replaceFirst('Exception: ', ''),
+                              ToastTone.error,
+                            );
+                          }
+                        },
+                        child: const Text('Call Player'),
+                      ),
+                    ],
                     const SizedBox(height: 16),
                     Row(
                       children: [
@@ -634,7 +655,6 @@ class WalkInForm extends StatefulWidget {
 
 class _WalkInFormState extends State<WalkInForm> {
   String _name = '';
-  String _phone = '+212 6 ';
   String? _pitchId;
   late String _date;
   String? _time;
@@ -706,7 +726,6 @@ class _WalkInFormState extends State<WalkInForm> {
                   onPressed: () => setState(() {
                     _doneId = null;
                     _name = '';
-                    _phone = '+212 6 ';
                     _time = null;
                   }),
                   child: const Text('Add another walk-in'),
@@ -736,7 +755,6 @@ class _WalkInFormState extends State<WalkInForm> {
                     duration: durMin,
                     price: price,
                     name: _name.trim(),
-                    phone: _phone,
                     paid: _paid,
                     actor: widget.actor,
                   );
@@ -761,23 +779,12 @@ class _WalkInFormState extends State<WalkInForm> {
             children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Column(
-                  children: [
-                    Field(
-                      label: 'Customer name',
-                      icon: LucideIcons.user,
-                      placeholder: 'Full name or team',
-                      value: _name,
-                      onChanged: (val) => setState(() => _name = val),
-                    ),
-                    const SizedBox(height: 12),
-                    Field(
-                      label: 'Phone',
-                      icon: LucideIcons.phone,
-                      value: _phone,
-                      onChanged: (val) => setState(() => _phone = val),
-                    ),
-                  ],
+                child: Field(
+                  label: 'Customer name',
+                  icon: LucideIcons.user,
+                  placeholder: 'Full name or team',
+                  value: _name,
+                  onChanged: (val) => setState(() => _name = val),
                 ),
               ),
               const SizedBox(height: 20),
@@ -1060,7 +1067,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
           final dates = st.history.map((b) => b.date).toList()..sort();
           return (
             name: n,
-            phone: st.history.first.customer.phone,
+            email: st.history.first.customer.email,
             visits: st.count,
             last: dates.last,
             spent: st.spent,
@@ -1071,7 +1078,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
       for (final c in buildExtraCustomers())
         (
           name: c.name,
-          phone: c.phone,
+          email: c.email,
           visits: c.visits,
           last: c.last,
           spent: c.visits * 230,
@@ -1177,7 +1184,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
     BuildContext context,
     ({
       String name,
-      String phone,
+      String email,
       int visits,
       String last,
       int spent,
@@ -1192,30 +1199,15 @@ class _CustomersScreenState extends State<CustomersScreen> {
       builder: (sheetCtx) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: PgButton(
-                  full: true,
-                  variant: PgButtonVariant.secondary,
-                  icon: LucideIcons.phone,
-                  onPressed: () =>
-                      s.toast('Calling ${sel.phone}', ToastTone.info),
-                  child: const Text('Call'),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: PgButton(
-                  full: true,
-                  variant: PgButtonVariant.secondary,
-                  icon: LucideIcons.messageCircle,
-                  onPressed: () =>
-                      s.toast('Opening WhatsApp for ${sel.name}', ToastTone.info),
-                  child: const Text('WhatsApp'),
-                ),
-              ),
-            ],
+          PgButton(
+            full: true,
+            variant: PgButtonVariant.secondary,
+            icon: LucideIcons.bell,
+            onPressed: () => s.toast(
+              'Sent push notification to ${sel.name}',
+              ToastTone.info,
+            ),
+            child: const Text('Send booking reminder'),
           ),
           const SizedBox(height: 16),
           Row(
@@ -1226,12 +1218,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
               const SizedBox(width: 8),
               widget.showRevenue
                   ? _miniStat('Spent', fmtDH(sel.spent))
-                  : _miniStat(
-                      'Phone',
-                      sel.phone.length >= 5
-                          ? sel.phone.substring(sel.phone.length - 5)
-                          : sel.phone,
-                    ),
+                  : _miniStat('Last visit', relDay(sel.last)),
             ],
           ),
           const SizedBox(height: 20),

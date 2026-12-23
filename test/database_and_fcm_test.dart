@@ -15,12 +15,10 @@ void main() {
     required String clerkId,
     String? email,
     bool emailVerified = false,
-    String? phone,
-    bool phoneVerified = false,
     String? name,
     String? username,
   }) {
-    final now = DateTime.utc(2026, 12, 13, 12, 0);
+    final now = DateTime.utc(2026, 12, 14, 12, 0);
     return ClerkAuthUser(
       clerkUserId: clerkId,
       displayName: name ?? 'Test Player',
@@ -28,30 +26,31 @@ void main() {
       email: email,
       emailVerified: emailVerified,
       emailVerifiedAt: emailVerified ? now : null,
-      phoneNumber: phone,
-      phoneVerified: phoneVerified,
-      phoneVerifiedAt: phoneVerified ? now : null,
       sessionExpiresAt: now.add(const Duration(hours: 2)),
     );
   }
 
   group('Database Profile Sync, Uniqueness, Tenant Isolation & RLS', () {
-    test('synchronizes Clerk user idempotently without creating duplicate profiles',
+    test(
+        'synchronizes Clerk user lifecycle events idempotently without creating duplicate profiles',
         () async {
       final repo = InMemoryProfileRepository();
       final u1 = makeUser(
         clerkId: 'user_clerk_001',
         email: 'youssef@sirtl3b.ma',
-        emailVerified: true,
+        emailVerified: false,
         name: 'Youssef Benali',
       );
 
       final firstSync = await repo.syncAuthenticatedClerkUser(u1, locale: 'fr');
+      expect(firstSync.emailVerified, isFalse);
+      expect(firstSync.accessAllowed, isFalse);
+
+      // Subsequent Clerk user.updated / clerk-sync-profile marks email verified
       final secondSync = await repo.syncAuthenticatedClerkUser(
         u1.copyWith(
-          phoneNumber: '+212661234578',
-          phoneVerified: true,
-          phoneVerifiedAt: DateTime.utc(2026, 12, 13, 12, 30),
+          emailVerified: true,
+          emailVerifiedAt: DateTime.utc(2026, 12, 14, 12, 5),
         ),
       );
 
@@ -59,18 +58,18 @@ void main() {
       expect(secondSync.id, equals(firstSync.id));
       expect(secondSync.clerkUserId, equals('user_clerk_001'));
       expect(secondSync.emailVerified, isTrue);
-      expect(secondSync.phoneVerified, isTrue);
       expect(secondSync.accessAllowed, isTrue);
     });
 
-    test('prevents duplicate verified phone ownership across distinct Clerk users',
+    test('prevents duplicate username collisions across distinct Clerk users',
         () async {
       final repo = InMemoryProfileRepository();
       await repo.syncAuthenticatedClerkUser(
         makeUser(
           clerkId: 'user_clerk_owner_a',
-          phone: '+212611223344',
-          phoneVerified: true,
+          email: 'owner.a@sirtl3b.ma',
+          emailVerified: true,
+          username: 'captain_casa',
         ),
       );
 
@@ -78,21 +77,23 @@ void main() {
         repo.syncAuthenticatedClerkUser(
           makeUser(
             clerkId: 'user_clerk_owner_b',
-            phone: '+212611223344',
-            phoneVerified: true,
+            email: 'owner.b@sirtl3b.ma',
+            emailVerified: true,
+            username: 'CAPTAIN_CASA',
           ),
         ),
         throwsA(
           isA<RepositorySecurityException>().having(
             (e) => e.code,
             'code',
-            'PHONE_ALREADY_USED',
+            'USERNAME_TAKEN',
           ),
         ),
       );
     });
 
-    test('enforces RLS profile isolation and blocks client tampering with verification timestamps',
+    test(
+        'enforces RLS profile isolation, requires email verification for writes, and blocks tampering with verification timestamps',
         () async {
       final repo = InMemoryProfileRepository();
       final p1 = await repo.syncAuthenticatedClerkUser(
@@ -107,6 +108,28 @@ void main() {
           clerkId: 'user_clerk_p2',
           email: 'p2@sirtl3b.ma',
           emailVerified: true,
+        ),
+      );
+      await repo.syncAuthenticatedClerkUser(
+        makeUser(
+          clerkId: 'user_clerk_unverified',
+          email: 'unverified@sirtl3b.ma',
+          emailVerified: false,
+        ),
+      );
+
+      // Unverified email user cannot update profile
+      await expectLater(
+        repo.updateMyProfile(
+          callerClerkUserId: 'user_clerk_unverified',
+          displayName: 'Blocked Update',
+        ),
+        throwsA(
+          isA<RepositorySecurityException>().having(
+            (e) => e.code,
+            'code',
+            'EMAIL_VERIFICATION_REQUIRED',
+          ),
         ),
       );
 
@@ -126,11 +149,11 @@ void main() {
         isNull,
       );
 
-      // User 1 cannot modify verification timestamps or clerk_user_id directly
+      // User 1 cannot modify email_verified_at or clerk_user_id directly
       await expectLater(
         repo.updateMyProfile(
           callerClerkUserId: 'user_clerk_p1',
-          rawPatch: {'phone_verified_at': DateTime.now().toIso8601String()},
+          rawPatch: {'email_verified_at': DateTime.now().toIso8601String()},
         ),
         throwsA(
           isA<RepositorySecurityException>().having(
@@ -181,7 +204,7 @@ void main() {
         ),
       );
 
-      final now = DateTime.utc(2026, 12, 13);
+      final now = DateTime.utc(2026, 12, 14);
       repo.seedTenantWithMember(
         tenant: DbTenant(
           id: 'tenant_casa',
@@ -220,7 +243,8 @@ void main() {
   });
 
   group('Firebase Cloud Messaging (FCM) & Device Token Ownership', () {
-    test('supports multiple devices per user, hides raw tokens, and blocks cross-user unregistration',
+    test(
+        'supports multiple devices per user, hides raw tokens, and blocks cross-user unregistration',
         () async {
       final profileRepo = InMemoryProfileRepository();
       final deviceRepo = InMemoryDeviceRepository(
@@ -234,19 +258,20 @@ void main() {
       );
       final user2 = makeUser(
         clerkId: 'user_fcm_2',
-        phone: '+212677889900',
-        phoneVerified: true,
+        email: 'u2@sirtl3b.ma',
+        emailVerified: true,
       );
       final unverified = makeUser(
         clerkId: 'user_fcm_unverified',
         email: 'unv@sirtl3b.ma',
+        emailVerified: false,
       );
 
       await profileRepo.syncAuthenticatedClerkUser(user1);
       await profileRepo.syncAuthenticatedClerkUser(user2);
       await profileRepo.syncAuthenticatedClerkUser(unverified);
 
-      // Unverified user cannot register FCM devices
+      // Unverified email user cannot register FCM devices
       await expectLater(
         deviceRepo.registerDevice(
           caller: unverified,
@@ -257,7 +282,7 @@ void main() {
           isA<RepositorySecurityException>().having(
             (e) => e.code,
             'code',
-            'CONTACT_VERIFICATION_REQUIRED',
+            'EMAIL_VERIFICATION_REQUIRED',
           ),
         ),
       );
@@ -306,7 +331,8 @@ void main() {
       );
     });
 
-    test('FcmService handles token registration, refresh, foreground, background, tap navigation, and sign-out',
+    test(
+        'FcmService handles token registration, refresh, foreground, background, tap navigation, and sign-out',
         () async {
       final profileRepo = InMemoryProfileRepository();
       final deviceRepo = InMemoryDeviceRepository(
@@ -330,8 +356,8 @@ void main() {
 
       final user = makeUser(
         clerkId: 'user_fcm_live_01',
-        phone: '+212661112233',
-        phoneVerified: true,
+        email: 'live.player@sirtl3b.ma',
+        emailVerified: true,
       );
       await profileRepo.syncAuthenticatedClerkUser(user);
 
@@ -357,7 +383,7 @@ void main() {
         title: 'Booking confirmed',
         body: 'Atlas Football confirmed your 20:00 match.',
         data: const {'type': 'booking_confirmed', 'booking_id': 'b19'},
-        receivedAt: DateTime.utc(2026, 12, 13, 18, 0),
+        receivedAt: DateTime.utc(2026, 12, 14, 18, 0),
       );
       gateway.simulateForegroundNotification(fgPayload);
       await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -370,7 +396,7 @@ void main() {
         title: 'Match reminder',
         body: 'Kick-off in 60 minutes. Your QR + PIN pass is open.',
         data: const {'type': 'booking_reminder', 'booking_id': 'b19'},
-        receivedAt: DateTime.utc(2026, 12, 13, 19, 0),
+        receivedAt: DateTime.utc(2026, 12, 14, 19, 0),
       );
       await fcm.handleBackgroundPayload(bgPayload);
       expect(fcm.backgroundNotifications.length, equals(1));
@@ -385,7 +411,7 @@ void main() {
         title: 'Dispute update',
         body: 'Your attendance dispute was accepted.',
         data: const {'type': 'booking_no_show_dispute_resolved'},
-        receivedAt: DateTime.utc(2026, 12, 13, 20, 0),
+        receivedAt: DateTime.utc(2026, 12, 14, 20, 0),
       );
       gateway.simulateNotificationTap(disputeTap);
       await Future<void>.delayed(const Duration(milliseconds: 10));

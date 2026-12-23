@@ -1,10 +1,8 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/tokens.dart';
 import '../../data/models.dart';
-import '../../data/seed.dart';
 import '../../state/app_store.dart';
 import '../../widgets/ui.dart';
 import 'admin_pages_main.dart';
@@ -12,203 +10,43 @@ import 'admin_pages_ops.dart';
 import 'admin_widgets.dart';
 
 class AdminApp extends StatelessWidget {
-  const AdminApp({super.key, required this.switcher});
-  final Widget switcher;
+  const AdminApp({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final authed = context.select<AppStore, bool>((s) => s.flags.adminAuthed);
-    return authed
-        ? _AdminShell(switcher: switcher)
-        : _AdminLogin(switcher: switcher);
-  }
-}
-
-class _AdminLogin extends StatefulWidget {
-  const _AdminLogin({required this.switcher});
-  final Widget switcher;
-
-  @override
-  State<_AdminLogin> createState() => _AdminLoginState();
-}
-
-class _AdminLoginState extends State<_AdminLogin> {
-  bool _loading = false;
-  String _code = '';
-  Timer? _timer;
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = context.read<AppStore>();
-    final wide = MediaQuery.of(context).size.width >= 900;
-
-    final form = Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(32),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (!wide)
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 32),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Logo(size: 28),
-                  ),
+    final s = context.watch<AppStore>();
+    if (!s.isPlatformAdmin) {
+      return Scaffold(
+        backgroundColor: AppColors.ink,
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const EmptyState(
+                  icon: LucideIcons.shieldAlert,
+                  title: 'Administrator access denied',
+                  body:
+                      'Super Admin access is verified strictly through server-side platform_admins authorization.',
                 ),
-              const Text(
-                'Admin sign in',
-                style: TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: -0.4,
-                  color: AppColors.fg,
+                const SizedBox(height: 16),
+                PgButton(
+                  onPressed: () => s.setRole(Role.player),
+                  child: const Text('Return to Player'),
                 ),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Restricted to SIR TL3B staff.',
-                style: TextStyle(fontSize: 14, color: AppColors.muted),
-              ),
-              const SizedBox(height: 32),
-              const Field(
-                label: 'Work email',
-                icon: LucideIcons.mail,
-                value: 'salma.k@sirtl3b.ma',
-              ),
-              const SizedBox(height: 16),
-              const Field(
-                label: 'Password',
-                icon: LucideIcons.lock,
-                obscureText: true,
-                value: '••••••••••',
-              ),
-              const SizedBox(height: 16),
-              Field(
-                label: '2FA code',
-                icon: LucideIcons.shieldCheck,
-                placeholder: '6-digit code from your authenticator',
-                value: _code,
-                maxLength: 6,
-                keyboardType: TextInputType.number,
-                hint: 'Demo: any 6 digits',
-                onChanged: (v) => setState(
-                  () => _code = v.replaceAll(RegExp(r'\D'), ''),
-                ),
-              ),
-              const SizedBox(height: 20),
-              PgButton(
-                full: true,
-                size: PgButtonSize.lg,
-                loading: _loading,
-                onPressed: () {
-                  setState(() => _loading = true);
-                  _timer = Timer(const Duration(milliseconds: 800), () {
-                    if (!mounted) return;
-                    s.setFlag(adminAuthed: true);
-                    s.toast('Signed in as Super Admin');
-                  });
-                },
-                child: const Text('Sign in securely'),
-              ),
-              const SizedBox(height: 32),
-              Center(child: widget.switcher),
-            ],
+              ],
+            ),
           ),
         ),
-      ),
-    );
-
-    return Scaffold(
-      backgroundColor: AppColors.ink,
-      body: SafeArea(
-        child: wide
-            ? Row(
-                children: [
-                  Expanded(
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Image.asset(AppImages.aerial, fit: BoxFit.cover),
-                        Container(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: [
-                                AppColors.ink.withValues(alpha: 0.9),
-                                AppColors.ink.withValues(alpha: 0.6),
-                                AppColors.forest.withValues(alpha: 0.7),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const Padding(
-                          padding: EdgeInsets.all(48),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Logo(size: 30),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'CONTROL CENTER',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      letterSpacing: 2.2,
-                                      color: AppColors.lime,
-                                    ),
-                                  ),
-                                  SizedBox(height: 12),
-                                  Text(
-                                    'Morocco’s football infrastructure, in one view.',
-                                    style: TextStyle(
-                                      fontSize: 42,
-                                      fontWeight: FontWeight.w600,
-                                      height: 1.05,
-                                      letterSpacing: -0.8,
-                                      color: AppColors.fg,
-                                    ),
-                                  ),
-                                  SizedBox(height: 16),
-                                  Text(
-                                    '48 venues · 12,480 players · 5 cities',
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      color: AppColors.muted,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Expanded(child: form),
-                ],
-              )
-            : form,
-      ),
-    );
+      );
+    }
+    return const _AdminShell();
   }
 }
 
 class _AdminShell extends StatefulWidget {
-  const _AdminShell({required this.switcher});
-  final Widget switcher;
+  const _AdminShell();
 
   @override
   State<_AdminShell> createState() => _AdminShellState();
@@ -364,27 +202,27 @@ class _AdminShellState extends State<_AdminShell> {
                 ),
                 child: Row(
                   children: [
-                    const Avatar(
-                      name: 'Salma Kabbaj',
+                    Avatar(
+                      name: s.profile.name,
                       size: 34,
                       tone: AvatarTone.lime,
                     ),
                     const SizedBox(width: 10),
-                    const Expanded(
+                    Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Salma Kabbaj',
+                            s.profile.name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
+                            style: const TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w600,
                               color: AppColors.fg,
                             ),
                           ),
-                          Text(
+                          const Text(
                             'Super Admin',
                             style: TextStyle(
                               fontSize: 12,
@@ -396,11 +234,12 @@ class _AdminShellState extends State<_AdminShell> {
                     ),
                     IconButton(
                       icon: const Icon(
-                        LucideIcons.logOut,
+                        LucideIcons.arrowLeftRight,
                         size: 17,
                         color: AppColors.muted,
                       ),
-                      onPressed: () => s.setFlag(adminAuthed: false),
+                      tooltip: 'Switch workspace',
+                      onPressed: () => showWorkspaceSwitcherSheet(context),
                     ),
                   ],
                 ),
@@ -526,26 +365,13 @@ class _AdminShellState extends State<_AdminShell> {
                     ),
                 ],
               ),
-              if (wide) ...[
-                const SizedBox(width: 12),
-                widget.switcher,
-              ],
             ],
           ),
         ),
         Expanded(
           child: SingleChildScrollView(
             padding: EdgeInsets.all(wide ? 32 : 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                pageBody,
-                if (!wide) ...[
-                  const SizedBox(height: 32),
-                  Center(child: widget.switcher),
-                ],
-              ],
-            ),
+            child: pageBody,
           ),
         ),
       ],

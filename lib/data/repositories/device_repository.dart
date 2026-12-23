@@ -50,8 +50,8 @@ class SupabaseDeviceRepository implements DeviceRepository {
   }) async {
     if (!caller.canAccessApp) {
       throw const RepositorySecurityException(
-        'CONTACT_VERIFICATION_REQUIRED',
-        'Verify your email or phone number before registering push notifications.',
+        'EMAIL_VERIFICATION_REQUIRED',
+        'Verify your email address before registering push notifications.',
       );
     }
 
@@ -126,8 +126,8 @@ class InMemoryDeviceRepository implements DeviceRepository {
   }) async {
     if (!caller.canAccessApp) {
       throw const RepositorySecurityException(
-        'CONTACT_VERIFICATION_REQUIRED',
-        'Verify email or phone before registering FCM devices.',
+        'EMAIL_VERIFICATION_REQUIRED',
+        'Verify your email address before registering FCM devices.',
       );
     }
 
@@ -227,7 +227,9 @@ class InMemoryDeviceRepository implements DeviceRepository {
 DeviceRepository createDefaultDeviceRepository({
   ProfileRepository? profileRepository,
 }) {
-  if (SupabaseService.isInitialized && !Env.useMockData) {
+  if (SupabaseService.isInitialized &&
+      Env.appEnv != 'test' &&
+      (Env.hasClerkConfig || !Env.useMockData)) {
     return SupabaseDeviceRepository(client: SupabaseService.client);
   }
   return InMemoryDeviceRepository(profileRepository: profileRepository);

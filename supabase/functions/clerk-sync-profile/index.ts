@@ -1,12 +1,12 @@
 // Supabase Edge Function: `clerk-sync-profile`
 // Called by the Flutter app immediately after Clerk registration, email verification,
-// Google OAuth sign-in, or phone OTP verification so the Supabase `public.profiles` row is
-// guaranteed to exist without waiting for asynchronous webhook propagation.
+// or Google OAuth sign-in so the Supabase `public.profiles` row is guaranteed to exist
+// without waiting for asynchronous webhook propagation.
 //
 // SECURITY:
 //   * Verifies the caller's Clerk session JWT against Clerk's JWKS RS256 public keys.
 //   * Fetches the authoritative Clerk User record from Clerk Backend API (`CLERK_SECRET_KEY`).
-//   * NEVER trusts any email/phone verification flag sent in the request body by Flutter!
+//   * NEVER trusts any email verification flag sent in the request body by Flutter!
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import {
@@ -88,8 +88,6 @@ Deno.serve(async (req: Request) => {
         p_clerk_user_id: normalized.clerkUserId,
         p_email: normalized.email,
         p_email_verified_at: normalized.emailVerifiedAt,
-        p_phone_number: normalized.phoneNumber,
-        p_phone_verified_at: normalized.phoneVerifiedAt,
         p_display_name: normalized.displayName,
         p_username: normalized.username,
         p_avatar_url: normalized.avatarUrl,
@@ -109,16 +107,13 @@ Deno.serve(async (req: Request) => {
     }
 
     const emailVerified = Boolean(normalized.emailVerifiedAt);
-    const phoneVerified = Boolean(normalized.phoneVerifiedAt);
-    const accessAllowed = Boolean(profile?.is_active) &&
-      (emailVerified || phoneVerified);
+    const accessAllowed = Boolean(profile?.is_active) && emailVerified;
 
     return new Response(
       JSON.stringify({
         ok: true,
         profile,
         email_verified: emailVerified,
-        phone_verified: phoneVerified,
         access_allowed: accessAllowed,
       }),
       {

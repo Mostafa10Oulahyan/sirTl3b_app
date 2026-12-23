@@ -1,5 +1,5 @@
 /// Generated/typed Dart models mirroring the Supabase PostgreSQL schema
-/// (`PLAYGROUND_FULL_DATABASE.sql` + `20261213000100_clerk_twilio_fcm_architecture.sql`).
+/// (`PLAYGROUND_FULL_DATABASE.sql` + `20261214000100_remove_phone_and_sms_auth.sql`).
 ///
 /// Keep field names and nullability synchronized with PostgreSQL column definitions.
 library;
@@ -11,10 +11,8 @@ class DbProfile {
     this.displayName,
     this.username,
     this.email,
-    this.phoneNumber,
     this.avatarUrl,
     this.emailVerifiedAt,
-    this.phoneVerifiedAt,
     this.locale = 'fr',
     this.isActive = true,
     this.deactivatedAt,
@@ -28,10 +26,8 @@ class DbProfile {
   final String? displayName;
   final String? username;
   final String? email;
-  final String? phoneNumber;
   final String? avatarUrl;
   final DateTime? emailVerifiedAt;
-  final DateTime? phoneVerifiedAt;
   final String locale;
   final bool isActive;
   final DateTime? deactivatedAt;
@@ -40,11 +36,10 @@ class DbProfile {
   final DateTime updatedAt;
 
   bool get emailVerified => emailVerifiedAt != null;
-  bool get phoneVerified => phoneVerifiedAt != null;
 
-  /// Canonical 2x2 Account Access Policy:
-  /// Allowed when active AND at least one contact method (email OR phone) is verified.
-  bool get accessAllowed => isActive && (emailVerified || phoneVerified);
+  /// Canonical Email-Only Account Access Policy:
+  /// Allowed when active AND the Clerk email address is verified.
+  bool get accessAllowed => isActive && emailVerified;
 
   DbProfile copyWith({
     String? clerkUserId,
@@ -52,13 +47,9 @@ class DbProfile {
     String? username,
     String? email,
     bool clearEmail = false,
-    String? phoneNumber,
-    bool clearPhone = false,
     String? avatarUrl,
     DateTime? emailVerifiedAt,
     bool clearEmailVerifiedAt = false,
-    DateTime? phoneVerifiedAt,
-    bool clearPhoneVerifiedAt = false,
     String? locale,
     bool? isActive,
     DateTime? deactivatedAt,
@@ -71,14 +62,10 @@ class DbProfile {
       displayName: displayName ?? this.displayName,
       username: username ?? this.username,
       email: clearEmail ? null : (email ?? this.email),
-      phoneNumber: clearPhone ? null : (phoneNumber ?? this.phoneNumber),
       avatarUrl: avatarUrl ?? this.avatarUrl,
       emailVerifiedAt: clearEmailVerifiedAt
           ? null
           : (emailVerifiedAt ?? this.emailVerifiedAt),
-      phoneVerifiedAt: clearPhoneVerifiedAt
-          ? null
-          : (phoneVerifiedAt ?? this.phoneVerifiedAt),
       locale: locale ?? this.locale,
       isActive: isActive ?? this.isActive,
       deactivatedAt: deactivatedAt ?? this.deactivatedAt,
@@ -99,10 +86,8 @@ class DbProfile {
       displayName: json['display_name'] as String?,
       username: json['username'] as String?,
       email: json['email'] as String?,
-      phoneNumber: json['phone_number'] as String?,
       avatarUrl: json['avatar_url'] as String?,
       emailVerifiedAt: parseDt(json['email_verified_at']),
-      phoneVerifiedAt: parseDt(json['phone_verified_at']),
       locale: (json['locale'] as String?) ?? 'fr',
       isActive: (json['is_active'] as bool?) ?? true,
       deactivatedAt: parseDt(json['deactivated_at']),
@@ -118,10 +103,8 @@ class DbProfile {
         'display_name': displayName,
         'username': username,
         'email': email,
-        'phone_number': phoneNumber,
         'avatar_url': avatarUrl,
         'email_verified_at': emailVerifiedAt?.toUtc().toIso8601String(),
-        'phone_verified_at': phoneVerifiedAt?.toUtc().toIso8601String(),
         'locale': locale,
         'is_active': isActive,
         'deactivated_at': deactivatedAt?.toUtc().toIso8601String(),

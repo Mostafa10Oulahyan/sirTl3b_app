@@ -1363,6 +1363,7 @@ class DisputeReviewCard extends StatelessWidget {
 Future<void> showWorkspaceSwitcherSheet(BuildContext context) {
   return showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
     backgroundColor: AppColors.raised,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -1370,8 +1371,9 @@ Future<void> showWorkspaceSwitcherSheet(BuildContext context) {
     builder: (sheetCtx) {
       final s = sheetCtx.watch<AppStore>();
       final workspaces = s.ownerWorkspaces;
+      final authorizedWs = s.authorizedWorkspaces;
       return SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1389,7 +1391,7 @@ Future<void> showWorkspaceSwitcherSheet(BuildContext context) {
               ),
               const SizedBox(height: 16),
               const Text(
-                'Switch venue workspace',
+                'Spaces & Workspaces',
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.w600,
@@ -1398,67 +1400,1000 @@ Future<void> showWorkspaceSwitcherSheet(BuildContext context) {
               ),
               const SizedBox(height: 4),
               const Text(
-                'Tenant-isolated schedules, QR verification, pitches, and disputes.',
+                'Switch between Player, Tenant (Pitch Owner), and Staff spaces authorized for your account.',
                 style: TextStyle(fontSize: 13, color: AppColors.muted),
               ),
               const SizedBox(height: 16),
-              for (int i = 0; i < workspaces.length; i++) ...[
-                () {
-                  final w = workspaces[i];
-                  final active = w.id == s.activeTenantId;
-                  final pitchCount =
-                      s.pitches.where((p) => p.tenantId == w.id).length;
-                  return PgCard(
+              // 1. Player Space (always available to every authenticated user)
+              PgCard(
+                onTap: () {
+                  s.setRole(Role.player);
+                  Navigator.of(sheetCtx).pop();
+                },
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    Avatar(
+                      name: s.profile.name,
+                      imageUrl: s.profile.avatarUrl,
+                      imageBytes: s.localAvatarBytes,
+                      size: 42,
+                      tone: s.role == Role.player
+                          ? AvatarTone.lime
+                          : AvatarTone.forest,
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Player Space',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.fg,
+                            ),
+                          ),
+                          Text(
+                            'Discover pitches, book slots & manage your matches',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (s.role == Role.player)
+                      const Icon(
+                        LucideIcons.circleCheck,
+                        size: 20,
+                        color: AppColors.lime,
+                      ),
+                  ],
+                ),
+              ),
+              // 2. Authorized Tenant & Staff Workspaces
+              if (authorizedWs.isNotEmpty) ...[
+                const SizedBox(height: 18),
+                const Text(
+                  'YOUR TENANT & STAFF SPACES',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.4,
+                    color: AppColors.muted,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                for (final ws in authorizedWs) ...[
+                  PgCard(
                     onTap: () {
-                      s.switchWorkspace(w.id);
+                      s.switchWorkspace(ws.tenantId);
+                      s.setRole(ws.isOwner ? Role.owner : Role.staff);
                       Navigator.of(sheetCtx).pop();
                     },
                     padding: const EdgeInsets.all(14),
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Avatar(
-                          name: w.name,
-                          size: 42,
-                          tone: active ? AvatarTone.lime : AvatarTone.forest,
+                        Row(
+                          children: [
+                            Avatar(
+                              name: ws.tenantName,
+                              size: 42,
+                              tone: (s.role == Role.owner ||
+                                          s.role == Role.staff) &&
+                                      ws.tenantId == s.activeTenantId
+                                  ? AvatarTone.lime
+                                  : AvatarTone.forest,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    ws.tenantName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.fg,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${ws.isOwner ? 'Pitch Owner' : 'Staff (${ws.role})'} · ${planById(ws.planId).name} plan',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if ((s.role == Role.owner || s.role == Role.staff) &&
+                                ws.tenantId == s.activeTenantId)
+                              const Icon(
+                                LucideIcons.circleCheck,
+                                size: 20,
+                                color: AppColors.lime,
+                              ),
+                          ],
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                        if (ws.isOwner) ...[
+                          const SizedBox(height: 10),
+                          Row(
                             children: [
-                              Text(
-                                w.name,
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.fg,
+                              Expanded(
+                                child: PgButton(
+                                  size: PgButtonSize.sm,
+                                  variant: s.role == Role.owner &&
+                                          ws.tenantId == s.activeTenantId
+                                      ? PgButtonVariant.primary
+                                      : PgButtonVariant.secondary,
+                                  onPressed: () {
+                                    s.switchWorkspace(ws.tenantId);
+                                    s.setRole(Role.owner);
+                                    Navigator.of(sheetCtx).pop();
+                                  },
+                                  child: const Text('Tenant Space'),
                                 ),
                               ),
-                              Text(
-                                '${w.city} · ${planById(w.plan).name} plan · $pitchCount pitch${pitchCount == 1 ? '' : 'es'}',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.muted,
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: PgButton(
+                                  size: PgButtonSize.sm,
+                                  variant: s.role == Role.staff &&
+                                          ws.tenantId == s.activeTenantId
+                                      ? PgButtonVariant.primary
+                                      : PgButtonVariant.secondary,
+                                  onPressed: () {
+                                    s.switchWorkspace(ws.tenantId);
+                                    s.setRole(Role.staff);
+                                    Navigator.of(sheetCtx).pop();
+                                  },
+                                  child: const Text('Staff Space'),
                                 ),
                               ),
                             ],
                           ),
-                        ),
-                        if (active)
-                          const Icon(
-                            LucideIcons.circleCheck,
-                            size: 20,
-                            color: AppColors.lime,
-                          ),
+                        ],
                       ],
                     ),
-                  );
-                }(),
-                if (i < workspaces.length - 1) const SizedBox(height: 10),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+              ] else if (workspaces.isNotEmpty) ...[
+                const SizedBox(height: 18),
+                const Text(
+                  'YOUR TENANT & STAFF SPACES',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.4,
+                    color: AppColors.muted,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                for (int i = 0; i < workspaces.length; i++) ...[
+                  () {
+                    final w = workspaces[i];
+                    final active =
+                        (s.role == Role.owner || s.role == Role.staff) &&
+                            w.id == s.activeTenantId;
+                    final pitchCount =
+                        s.pitches.where((p) => p.tenantId == w.id).length;
+                    return PgCard(
+                      onTap: () {
+                        s.switchWorkspace(w.id);
+                        s.setRole(Role.owner);
+                        Navigator.of(sheetCtx).pop();
+                      },
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Avatar(
+                                name: w.name,
+                                size: 42,
+                                tone: active
+                                    ? AvatarTone.lime
+                                    : AvatarTone.forest,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      w.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.fg,
+                                      ),
+                                    ),
+                                    Text(
+                                      '${w.city} · ${planById(w.plan).name} plan · $pitchCount pitch${pitchCount == 1 ? '' : 'es'}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppColors.muted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (active)
+                                const Icon(
+                                  LucideIcons.circleCheck,
+                                  size: 20,
+                                  color: AppColors.lime,
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: PgButton(
+                                  size: PgButtonSize.sm,
+                                  variant: s.role == Role.owner &&
+                                          w.id == s.activeTenantId
+                                      ? PgButtonVariant.primary
+                                      : PgButtonVariant.secondary,
+                                  onPressed: () {
+                                    s.switchWorkspace(w.id);
+                                    s.setRole(Role.owner);
+                                    Navigator.of(sheetCtx).pop();
+                                  },
+                                  child: const Text('Tenant Space'),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: PgButton(
+                                  size: PgButtonSize.sm,
+                                  variant: s.role == Role.staff &&
+                                          w.id == s.activeTenantId
+                                      ? PgButtonVariant.primary
+                                      : PgButtonVariant.secondary,
+                                  onPressed: () {
+                                    s.switchWorkspace(w.id);
+                                    s.setRole(Role.staff);
+                                    Navigator.of(sheetCtx).pop();
+                                  },
+                                  child: const Text('Staff Space'),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    );
+                  }(),
+                  if (i < workspaces.length - 1) const SizedBox(height: 10),
+                ],
+              ],
+              // 3. Create Tenant Space / Join Staff Space
+              const SizedBox(height: 18),
+              const Text(
+                'CREATE OR JOIN A SPACE',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1.4,
+                  color: AppColors.muted,
+                ),
+              ),
+              const SizedBox(height: 10),
+              PgCard(
+                onTap: () {
+                  if (!s.canCreateAnotherTenant) {
+                    Navigator.of(sheetCtx).pop();
+                    s.toast(
+                      'Plan limit reached (${s.ownedTenantCount}/${s.maxOwnedTenants} workspace${s.maxOwnedTenants == 1 ? '' : 's'}). Upgrade to Pro or Business to add another venue.',
+                      ToastTone.error,
+                    );
+                    if (s.canAccessRole(Role.owner)) {
+                      s.go(Role.owner, 'more');
+                    }
+                    return;
+                  }
+                  Navigator.of(sheetCtx).pop();
+                  _showCreateTenantSheet(context);
+                },
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: s.canCreateAnotherTenant
+                            ? AppColors.lime.withValues(alpha: 0.14)
+                            : AppColors.surface,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: s.canCreateAnotherTenant
+                              ? AppColors.lime.withValues(alpha: 0.3)
+                              : AppColors.line,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        s.canCreateAnotherTenant
+                            ? LucideIcons.building2
+                            : LucideIcons.lock,
+                        size: 19,
+                        color: s.canCreateAnotherTenant
+                            ? AppColors.lime
+                            : AppColors.muted,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Create Tenant Space',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.fg,
+                            ),
+                          ),
+                          Text(
+                            s.canCreateAnotherTenant
+                                ? (s.ownedTenantCount > 0
+                                    ? '${s.ownedTenantCount} of ${s.maxOwnedTenants} workspaces used on your plan'
+                                    : 'Register your venue, list pitches & manage bookings')
+                                : 'Limit reached (${s.ownedTenantCount}/${s.maxOwnedTenants}) · Upgrade plan to add another',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: s.canCreateAnotherTenant
+                                  ? AppColors.muted
+                                  : AppColors.warn,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(
+                      LucideIcons.chevronRight,
+                      size: 18,
+                      color: AppColors.muted,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              PgCard(
+                onTap: () {
+                  Navigator.of(sheetCtx).pop();
+                  showInvitationAcceptanceSheet(context);
+                },
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: AppColors.surface,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppColors.line),
+                      ),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        LucideIcons.userCheck,
+                        size: 19,
+                        color: AppColors.fg,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Join Staff Space',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.fg,
+                            ),
+                          ),
+                          Text(
+                            'Enter a venue invitation code to join as staff',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(
+                      LucideIcons.chevronRight,
+                      size: 18,
+                      color: AppColors.muted,
+                    ),
+                  ],
+                ),
+              ),
+              // 4. Super Admin (ONLY visible when verified in `public.platform_admins`)
+              if (s.canAccessRole(Role.admin)) ...[
+                const SizedBox(height: 14),
+                PgCard(
+                  onTap: () {
+                    s.setRole(Role.admin);
+                    Navigator.of(sheetCtx).pop();
+                  },
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 42,
+                        height: 42,
+                        decoration: BoxDecoration(
+                          color: s.role == Role.admin
+                              ? AppColors.lime
+                              : AppColors.forest,
+                          shape: BoxShape.circle,
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          LucideIcons.shieldCheck,
+                          size: 20,
+                          color: s.role == Role.admin
+                              ? AppColors.ink
+                              : AppColors.lime,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Super Admin',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.fg,
+                              ),
+                            ),
+                            Text(
+                              'Verified platform control center',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AppColors.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (s.role == Role.admin)
+                        const Icon(
+                          LucideIcons.circleCheck,
+                          size: 20,
+                          color: AppColors.lime,
+                        ),
+                    ],
+                  ),
+                ),
               ],
             ],
           ),
         ),
+      );
+    },
+  );
+}
+
+Future<void> _showCreateTenantSheet(BuildContext context) {
+  String name = '';
+  String slug = '';
+  bool slugEditedManually = false;
+  bool submitting = false;
+  String? error;
+
+  String toSlug(String raw) => raw
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+      .replaceAll(RegExp(r'-{2,}'), '-')
+      .replaceAll(RegExp(r'^-|-$'), '');
+
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: AppColors.raised,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (sheetCtx) {
+      return StatefulBuilder(
+        builder: (ctx, setState) {
+          Future<void> submit() async {
+            if (submitting) return;
+            setState(() {
+              submitting = true;
+              error = null;
+            });
+            try {
+              await ctx.read<AppStore>().createTenantWorkspace(
+                    name: name,
+                    slug: slug,
+                  );
+              if (ctx.mounted) Navigator.of(ctx).pop();
+            } catch (e) {
+              if (ctx.mounted) {
+                setState(() {
+                  error = e.toString().replaceFirst('Exception: ', '');
+                  submitting = false;
+                });
+              }
+            }
+          }
+
+          return Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.of(ctx).viewInsets.bottom,
+            ),
+            child: SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Create Tenant Space',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Set up your football venue workspace to publish pitches, manage bookings, and invite staff.',
+                      style: TextStyle(fontSize: 13, color: AppColors.muted),
+                    ),
+                    const SizedBox(height: 16),
+                    Field(
+                      label: 'Venue / Workspace name',
+                      value: name,
+                      placeholder: 'e.g. Atlas Arena Casablanca',
+                      icon: LucideIcons.building2,
+                      onChanged: (v) {
+                        setState(() {
+                          name = v;
+                          if (!slugEditedManually) {
+                            slug = toSlug(v);
+                          }
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Field(
+                      label: 'Workspace URL slug',
+                      value: slug,
+                      placeholder: 'atlas-arena-casablanca',
+                      icon: LucideIcons.link,
+                      onChanged: (v) {
+                        setState(() {
+                          slugEditedManually = true;
+                          slug = v;
+                        });
+                      },
+                    ),
+                    if (error != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        error!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.bad,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    PgButton(
+                      full: true,
+                      onPressed: submitting ? null : submit,
+                      child: Text(
+                        submitting
+                            ? 'Creating workspace…'
+                            : 'Create Tenant Space',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
+}
+
+/// Extracts a raw invitation token from either a plain code or any universal URL:
+/// - `https://sirt3lb.app/invite/TOKEN`
+/// - `https://app.sirt3lb.app/?invite=TOKEN`
+/// - `http://localhost:55721/invite/TOKEN` or `?token=TOKEN`
+/// - `io.sirtl3b.app://invite/TOKEN` or `io.sirtl3b.app://invite?token=TOKEN`
+String extractInvitationToken(String rawInput) {
+  final trimmed = rawInput.trim();
+  if (trimmed.isEmpty) return '';
+  final uri = Uri.tryParse(trimmed);
+  if (uri != null &&
+      (uri.hasScheme ||
+          trimmed.contains('/invite/') ||
+          trimmed.contains('token=') ||
+          trimmed.contains('invite='))) {
+    final qp = uri.queryParameters['token'] ?? uri.queryParameters['invite'];
+    if (qp != null && qp.trim().isNotEmpty) return qp.trim();
+
+    // Custom scheme: io.sirtl3b.app://invite/TOKEN
+    if (uri.host == 'invite' && uri.pathSegments.isNotEmpty) {
+      final seg = uri.pathSegments.first.trim();
+      if (seg.isNotEmpty) return seg;
+    }
+
+    // Path-based universal URL: https://sirtl3b.app/invite/TOKEN
+    final segs = uri.pathSegments.where((s) => s.trim().isNotEmpty).toList();
+    final idx = segs.indexOf('invite');
+    if (idx != -1 && idx + 1 < segs.length) {
+      return segs[idx + 1].trim();
+    }
+  }
+  return trimmed;
+}
+
+String _friendlyDbPermLabel(String dbPerm) => switch (dbPerm) {
+      'view_bookings' => 'View schedule & bookings',
+      'manage_bookings' => 'Accept or reject booking requests',
+      'create_walkin_bookings' => 'Register walk-in bookings',
+      'record_attendance' => 'QR / PIN check-in & attendance',
+      'view_reports' => 'View revenue & analytics',
+      'manage_payments' => 'Record cash payments',
+      'manage_closures' => 'Facility maintenance & closures',
+      'manage_pitches' => 'Manage pitch details',
+      'respond_to_reviews' => 'Respond to player reviews',
+      _ => dbPerm.replaceAll('_', ' '),
+    };
+
+/// Cross-platform invitation review & explicit acceptance sheet.
+/// Resolves the token via `preview_tenant_invitation`, shows tenant name, role,
+/// default permissions, and verified email match before requiring explicit acceptance.
+Future<void> showInvitationAcceptanceSheet(
+  BuildContext context, {
+  String? initialToken,
+}) {
+  String tokenInput = extractInvitationToken(initialToken ?? '');
+  InvitationPreview? preview;
+  bool loadingPreview = false;
+  bool accepting = false;
+  bool autoLoaded = false;
+  String? error;
+
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: AppColors.raised,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (sheetCtx) {
+      return StatefulBuilder(
+        builder: (ctx, setState) {
+          Future<void> resolvePreview() async {
+            final clean = extractInvitationToken(tokenInput);
+            if (clean.isEmpty) {
+              setState(() => error = 'Paste an invitation code or link.');
+              return;
+            }
+            setState(() {
+              tokenInput = clean;
+              loadingPreview = true;
+              error = null;
+              preview = null;
+            });
+            try {
+              final res =
+                  await ctx.read<AppStore>().previewStaffInvitation(clean);
+              if (ctx.mounted) {
+                setState(() {
+                  preview = res;
+                  loadingPreview = false;
+                });
+              }
+            } catch (e) {
+              if (ctx.mounted) {
+                setState(() {
+                  error = e.toString().replaceFirst('Exception: ', '');
+                  loadingPreview = false;
+                });
+              }
+            }
+          }
+
+          Future<void> accept() async {
+            if (accepting) return;
+            setState(() {
+              accepting = true;
+              error = null;
+            });
+            try {
+              final store = ctx.read<AppStore>();
+              await store.acceptStaffInvitation(tokenInput);
+              store.setPendingInviteToken(null);
+              if (ctx.mounted) Navigator.of(ctx).pop();
+            } catch (e) {
+              if (ctx.mounted) {
+                setState(() {
+                  error = e.toString().replaceFirst('Exception: ', '');
+                  accepting = false;
+                });
+              }
+            }
+          }
+
+          if (!autoLoaded && tokenInput.isNotEmpty) {
+            autoLoaded = true;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (ctx.mounted) resolvePreview();
+            });
+          }
+
+          return Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.of(ctx).viewInsets.bottom,
+            ),
+            child: SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Join Staff Space',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Paste the universal invitation link or code from your venue owner to review role & permissions before accepting.',
+                      style: TextStyle(fontSize: 13, color: AppColors.muted),
+                    ),
+                    const SizedBox(height: 16),
+                    Field(
+                      label: 'Invitation link or code',
+                      value: tokenInput,
+                      placeholder: 'Paste link or code',
+                      icon: LucideIcons.keyRound,
+                      onChanged: (v) => setState(() {
+                        tokenInput = v;
+                        preview = null;
+                        error = null;
+                      }),
+                    ),
+                    if (preview == null) ...[
+                      const SizedBox(height: 14),
+                      PgButton(
+                        full: true,
+                        loading: loadingPreview,
+                        onPressed: loadingPreview ? null : resolvePreview,
+                        child: Text(
+                          loadingPreview
+                              ? 'Checking invitation…'
+                              : 'Review Invitation',
+                        ),
+                      ),
+                    ] else ...[
+                      const SizedBox(height: 14),
+                      if (!preview!.isValid)
+                        PgCard(
+                          padding: const EdgeInsets.all(14),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                LucideIcons.circleAlert,
+                                size: 18,
+                                color: AppColors.bad,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  switch (preview!.status) {
+                                    'expired' =>
+                                      'This invitation has expired. Ask the venue owner to send a new invitation.',
+                                    'revoked' =>
+                                      'This invitation was revoked by the venue owner.',
+                                    'accepted' =>
+                                      'This single-use invitation has already been accepted.',
+                                    _ =>
+                                      'Invitation not found or invalid. Check the code and try again.',
+                                  },
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    color: AppColors.fg,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else ...[
+                        PgCard(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Avatar(
+                                    name: preview!.tenantName,
+                                    size: 40,
+                                    tone: AvatarTone.lime,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          preview!.tenantName,
+                                          style: const TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w600,
+                                            color: AppColors.fg,
+                                          ),
+                                        ),
+                                        Text(
+                                          'Role: ${preview!.role.label} · Invited: ${preview!.invitedEmailMasked}',
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            color: AppColors.muted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (preview!.defaultPermissions.isNotEmpty) ...[
+                                const SizedBox(height: 12),
+                                const Text(
+                                  'Included permissions:',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.fg,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                for (final p in preview!.defaultPermissions)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 3),
+                                    child: Text(
+                                      '• ${_friendlyDbPermLabel(p)}',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppColors.muted,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        if (!preview!.emailMatchesCurrentUser)
+                          PgCard(
+                            padding: const EdgeInsets.all(12),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  LucideIcons.triangleAlert,
+                                  size: 16,
+                                  color: AppColors.warn,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    'Your signed-in verified email does not match ${preview!.invitedEmailMasked}. Sign in with the invited email to accept.',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.fg,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        const SizedBox(height: 14),
+                        PgButton(
+                          full: true,
+                          loading: accepting,
+                          onPressed:
+                              (accepting || !preview!.emailMatchesCurrentUser)
+                                  ? null
+                                  : accept,
+                          child: Text(
+                            accepting
+                                ? 'Accepting invitation…'
+                                : 'Accept & Join Staff Space',
+                          ),
+                        ),
+                      ],
+                    ],
+                    if (error != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        error!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.bad,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
       );
     },
   );

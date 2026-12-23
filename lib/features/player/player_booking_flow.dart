@@ -105,8 +105,10 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              Image.asset(
-                p.images[_img % p.images.length],
+              PitchPhoto(
+                source: p.images.isNotEmpty
+                    ? p.images[_img % p.images.length]
+                    : null,
                 fit: BoxFit.cover,
               ),
               Row(
@@ -114,8 +116,10 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                   Expanded(
                     child: GestureDetector(
                       behavior: HitTestBehavior.translucent,
-                      onTap: () => setState(() =>
-                          _img = (_img - 1 + p.images.length) % p.images.length),
+                      onTap: p.images.isEmpty
+                          ? null
+                          : () => setState(() => _img =
+                              (_img - 1 + p.images.length) % p.images.length),
                     ),
                   ),
                   const Spacer(),
@@ -623,9 +627,23 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              const MiniMap(
-                height: 144,
-                pins: [MapPinData(x: 50, y: 55)],
+              ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: MapTilerMapView(
+                  height: 164,
+                  centerLat: p.resolvedLat,
+                  centerLng: p.resolvedLng,
+                  zoom: 14.2,
+                  showControls: false,
+                  markers: [
+                    MapTilerMarker(
+                      id: p.id,
+                      lat: p.resolvedLat,
+                      lng: p.resolvedLng,
+                      isPin: true,
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 12),
               Padding(
@@ -645,7 +663,7 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                             ),
                           ),
                           Text(
-                            '${p.city} · ${p.phone}',
+                            '${p.area}, ${p.city}',
                             style: const TextStyle(
                               fontSize: 12,
                               color: AppColors.muted,
@@ -795,7 +813,7 @@ class ReviewItem extends StatelessWidget {
               ),
             ),
           ],
-          if (action != null) action!,
+          ?action,
         ],
       ),
     );
@@ -1195,7 +1213,6 @@ class CheckoutScreen extends StatefulWidget {
 
 class _CheckoutScreenState extends State<CheckoutScreen> {
   late String _name;
-  late String _phone;
   String _pay = 'cash';
   bool _agree = true;
   bool _loading = false;
@@ -1205,7 +1222,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     super.initState();
     final p = context.read<AppStore>().profile;
     _name = p.name;
-    _phone = p.phone;
   }
 
   @override
@@ -1213,7 +1229,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final s = context.watch<AppStore>();
     final p = s.pitchById(widget.id);
     final hourly = hourlyPrice(p, widget.date, widget.time);
-    final phoneOk = _phone.replaceAll(RegExp(r'\D'), '').length >= 12;
 
     void submit() {
       if (!s.canBook(widget.id, widget.date, widget.time, widget.duration)) {
@@ -1234,7 +1249,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           duration: widget.duration,
           price: widget.price,
           name: _name,
-          phone: _phone,
         );
         widget.ctx.nav.replace('confirmation', {'bookingId': b.id});
       });
@@ -1250,9 +1264,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               full: true,
               size: PgButtonSize.lg,
               loading: _loading,
-              onPressed: (!_agree || !phoneOk || _name.trim().length < 3)
-                  ? null
-                  : submit,
+              onPressed: (!_agree || _name.trim().length < 3) ? null : submit,
               child: Text('Confirm booking · ${fmtDH(widget.price)}'),
             ),
             const SizedBox(height: 8),
@@ -1373,14 +1385,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 value: _name,
                 onChanged: (v) => setState(() => _name = v),
                 error: _name.trim().length < 3 ? 'Enter your full name' : null,
-              ),
-              const SizedBox(height: 12),
-              Field(
-                icon: LucideIcons.phone,
-                value: _phone,
-                onChanged: (v) => setState(() => _phone = v),
-                error: !phoneOk ? 'Use format +212 6XX XX XX XX' : null,
-                hint: 'The venue will contact you on this number.',
+                hint: 'Booking updates are sent in-app and via push notifications.',
               ),
               const SizedBox(height: 24),
               const Text(

@@ -64,6 +64,8 @@ class OwnerHeader extends StatelessWidget {
                     ),
                     Text(
                       'Owner · ${planById(s.plan.id).name} plan · Tap to switch',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12, color: AppColors.muted),
                     ),
                   ],
@@ -142,11 +144,8 @@ class _DashboardTabState extends State<DashboardTab> {
                 b.status == BookingStatus.completed))
         .fold<int>(0, (a, b) => a + b.price);
 
-    const baseWeek = [1850, 2120, 1640, 2380, 2910, 3420];
     final weekVals = <double>[
-      for (int i = 0; i < baseWeek.length; i++)
-        (baseWeek[i] + dayRevenue(dayKey(i - 6))).toDouble(),
-      revenue.toDouble(),
+      for (int i = 0; i < 7; i++) dayRevenue(dayKey(i - 6)).toDouble(),
     ];
     final weekLabels = [
       for (int i = 0; i < 7; i++)
@@ -155,12 +154,22 @@ class _DashboardTabState extends State<DashboardTab> {
 
     final now = DateTime.now();
     final monthVals = <double>[
-      38200,
-      41600,
-      39900,
-      45800,
-      48300,
-      (52100 + revenue).toDouble(),
+      for (int i = 0; i < 6; i++)
+        () {
+          final m = DateTime(now.year, now.month - 5 + i, 1);
+          return v.venueBookings
+              .where((b) {
+                if (b.status != BookingStatus.confirmed &&
+                    b.status != BookingStatus.checkedIn &&
+                    b.status != BookingStatus.completed) {
+                  return false;
+                }
+                final dt = fromKey(b.date);
+                return dt.year == m.year && dt.month == m.month;
+              })
+              .fold<int>(0, (a, b) => a + b.price)
+              .toDouble();
+        }(),
     ];
     final monthLabels = [
       for (int i = 0; i < 6; i++)
@@ -212,9 +221,11 @@ class _DashboardTabState extends State<DashboardTab> {
                     child: Stat(
                       label: 'Today’s revenue',
                       value: Text(fmtDH(revenue)),
-                      sub: const Text(
-                        '+12% vs last week',
-                        style: TextStyle(color: AppColors.lime),
+                      sub: Text(
+                        todays.isEmpty
+                            ? 'No confirmed bookings today'
+                            : '${todays.length} confirmed today',
+                        style: const TextStyle(color: AppColors.lime),
                       ),
                       icon: LucideIcons.wallet,
                       accent: true,
@@ -441,11 +452,13 @@ class _DashboardTabState extends State<DashboardTab> {
                                 color: AppColors.fg,
                               ),
                             ),
-                            const Text(
-                              '+18.4% vs previous period',
-                              style: TextStyle(
+                            Text(
+                              total > 0
+                                  ? 'Based on confirmed & completed bookings'
+                                  : 'No revenue recorded in this period',
+                              style: const TextStyle(
                                 fontSize: 12,
-                                color: AppColors.lime,
+                                color: AppColors.muted,
                               ),
                             ),
                           ],
@@ -465,11 +478,21 @@ class _DashboardTabState extends State<DashboardTab> {
                     ],
                   ),
                   const SizedBox(height: 16),
-                  BarChart(
-                    values: vals,
-                    labels: _range == 'week' ? weekLabels : monthLabels,
-                    format: fmtDH,
-                  ),
+                  if (total <= 0)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 24),
+                      child: Text(
+                        'Not enough booking data yet to display revenue bars.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 13, color: AppColors.muted),
+                      ),
+                    )
+                  else
+                    BarChart(
+                      values: vals,
+                      labels: _range == 'week' ? weekLabels : monthLabels,
+                      format: fmtDH,
+                    ),
                 ],
               ),
             ),
@@ -703,10 +726,10 @@ class _RequestsTabState extends State<RequestsTab> {
                                   Row(
                                     children: [
                                       PgIconButton(
-                                        icon: LucideIcons.phone,
-                                        label: 'Contact player',
+                                        icon: LucideIcons.bell,
+                                        label: 'Notify player',
                                         onPressed: () => s.toast(
-                                          'Calling ${b.customer.phone}',
+                                          'Sent push reminder to ${b.customer.name}',
                                           ToastTone.info,
                                         ),
                                       ),

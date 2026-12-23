@@ -27,26 +27,26 @@ class _UsersPageState extends State<UsersPage> {
   Widget build(BuildContext context) {
     final s = context.watch<AppStore>();
     final players = <List<String>>[
-      [s.profile.name, s.profile.city, '24 bookings', s.profile.phone],
-      ['Hamza Naciri', 'Casablanca', '18 bookings', '+212 6 61 77 30 42'],
-      ['Amine Zahra', 'Casablanca', '15 bookings', '+212 6 62 81 90 14'],
-      ['Nadia Fassi', 'Tangier', '9 bookings', '+212 6 64 20 51 77'],
-      ['Yassine Kettani', 'Rabat', '12 bookings', '+212 6 62 10 45 89'],
+      [s.profile.name, s.profile.city, '24 bookings', s.profile.email],
+      ['Hamza Naciri', 'Casablanca', '18 bookings', 'hamza.naciri@sirtl3b.ma'],
+      ['Amine Zahra', 'Casablanca', '15 bookings', 'amine.zahra@sirtl3b.ma'],
+      ['Nadia Fassi', 'Tangier', '9 bookings', 'nadia.fassi@sirtl3b.ma'],
+      ['Yassine Kettani', 'Rabat', '12 bookings', 'yassine.kettani@sirtl3b.ma'],
       [
         'Rachid Alami',
         'Casablanca',
         '6 bookings · 2 no-shows',
-        '+212 6 64 72 19 50',
+        'rachid.alami@sirtl3b.ma',
       ],
-      ['Soufiane Haddad', 'Tangier', '7 bookings', '+212 6 60 18 29 74'],
-      ['Zakaria Amrani', 'Tetouan', '3 bookings', '+212 6 52 47 63 91'],
+      ['Soufiane Haddad', 'Tangier', '7 bookings', 'soufiane.haddad@sirtl3b.ma'],
+      ['Zakaria Amrani', 'Tetouan', '3 bookings', 'zakaria.amrani@sirtl3b.ma'],
     ];
 
     final rows = _tab == 'players'
         ? players
         : _tab == 'owners'
             ? [
-                for (final t in s.tenants) [t.owner, t.city, t.name, t.phone],
+                for (final t in s.tenants) [t.owner, t.city, t.name, t.email],
               ]
             : [
                 for (final st in s.staff)
@@ -54,13 +54,13 @@ class _UsersPageState extends State<UsersPage> {
                     st.name,
                     'Casablanca',
                     '${st.role.label} · Atlas Sports Group',
-                    st.phone,
+                    st.email,
                   ],
                 [
                   'Imad Bouzid',
                   'Rabat',
                   'Receptionist · City Soccer Arena',
-                  '+212 6 63 55 21 08',
+                  'imad.bouzid@citysoccer.ma',
                 ],
               ];
 
@@ -145,7 +145,7 @@ class _UsersPageState extends State<UsersPage> {
                   : _tab == 'owners'
                       ? 'Business'
                       : 'Role',
-              'Phone',
+              'Email',
               'Status',
               '',
             ],
@@ -659,8 +659,7 @@ class _PlatformSettingsPageState extends State<PlatformSettingsPage> {
   List<String> _facilities = List<String>.from(facilities);
   String _newCat = '';
   final Map<String, bool> _notif = {
-    'sms': true,
-    'whatsapp': true,
+    'in_app': true,
     'email': true,
     'push': true,
     'digest': false,
@@ -897,17 +896,12 @@ class _PlatformSettingsPageState extends State<PlatformSettingsPage> {
               children: [
                 for (final entry in const [
                   (
-                    'sms',
-                    'SMS booking confirmations',
-                    'Sent to players and owners',
+                    'in_app',
+                    'In-app booking updates',
+                    'Realtime confirmations, reminders, and check-ins',
                   ),
-                  (
-                    'whatsapp',
-                    'WhatsApp match reminders',
-                    '2 hours before kick-off',
-                  ),
-                  ('email', 'Email receipts', 'Subscription invoices'),
-                  ('push', 'Push notifications', 'Mobile apps'),
+                  ('email', 'Email receipts & verification', 'Clerk & workspace emails'),
+                  ('push', 'Firebase FCM push notifications', 'Android & iOS mobile apps'),
                   (
                     'digest',
                     'Weekly owner digest',
@@ -966,21 +960,15 @@ class _PlatformSettingsPageState extends State<PlatformSettingsPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Field(
-                  label: 'Support phone',
-                  icon: LucideIcons.phone,
-                  value: '+212 5 22 00 45 45',
-                ),
-                const SizedBox(height: 12),
-                const Field(
-                  label: 'WhatsApp',
-                  icon: LucideIcons.messageCircle,
-                  value: '+212 6 00 45 45 45',
-                ),
-                const SizedBox(height: 12),
-                const Field(
-                  label: 'Email',
+                  label: 'Support email',
                   icon: LucideIcons.mail,
                   value: 'help@sirtl3b.ma',
+                ),
+                const SizedBox(height: 12),
+                const Field(
+                  label: 'Help center',
+                  icon: LucideIcons.globe,
+                  value: 'https://help.sirtl3b.ma',
                 ),
                 const SizedBox(height: 12),
                 const Field(

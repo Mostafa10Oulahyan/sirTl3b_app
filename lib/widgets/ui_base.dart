@@ -19,7 +19,7 @@ const Map<String, IconData> facilityIcon = {
 };
 
 String directionsUrl(Pitch p) =>
-    'https://www.google.com/maps/search/?api=1&query=${Uri.encodeComponent('${p.name}, ${p.address}, ${p.city}, Morocco')}';
+    'https://www.openstreetmap.org/directions?to=${p.resolvedLat.toStringAsFixed(6)},${p.resolvedLng.toStringAsFixed(6)}#map=15/${p.resolvedLat.toStringAsFixed(6)}/${p.resolvedLng.toStringAsFixed(6)}';
 
 void downloadIcs(Booking b, Pitch p, AppStore store) {
   String dt(String date, String time) =>
@@ -181,17 +181,19 @@ class InfoRow extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          DefaultTextStyle(
-            style: const TextStyle(fontSize: 14, color: AppColors.muted),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (icon != null) ...[
-                  Icon(icon, size: 17, color: AppColors.muted),
-                  const SizedBox(width: 10),
+          Flexible(
+            child: DefaultTextStyle(
+              style: const TextStyle(fontSize: 14, color: AppColors.muted),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (icon != null) ...[
+                    Icon(icon, size: 17, color: AppColors.muted),
+                    const SizedBox(width: 10),
+                  ],
+                  Flexible(child: label),
                 ],
-                label,
-              ],
+              ),
             ),
           ),
           const SizedBox(width: 12),
@@ -788,15 +790,105 @@ class Tag extends StatelessWidget {
         color: bg,
         borderRadius: BorderRadius.circular(6),
       ),
-      alignment: Alignment.center,
-      child: DefaultTextStyle(
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          color: fg,
-        ),
-        child: child,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          DefaultTextStyle(
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: fg,
+            ),
+            child: child,
+          ),
+        ],
       ),
+    );
+  }
+}
+
+class PitchPhoto extends StatelessWidget {
+  const PitchPhoto({
+    super.key,
+    this.source,
+    this.bytes,
+    this.width,
+    this.height,
+    this.fit = BoxFit.cover,
+  });
+
+  final String? source;
+  final Uint8List? bytes;
+  final double? width;
+  final double? height;
+  final BoxFit fit;
+
+  Widget _fallback() {
+    return Container(
+      width: width,
+      height: height,
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [AppColors.forest, AppColors.ink],
+        ),
+      ),
+      alignment: Alignment.center,
+      child: Icon(
+        Icons.sports_soccer_rounded,
+        size: 28,
+        color: AppColors.lime.withValues(alpha: 0.45),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (bytes != null && bytes!.isNotEmpty) {
+      return Image.memory(
+        bytes!,
+        width: width,
+        height: height,
+        fit: fit,
+        errorBuilder: (_, _, _) => _fallback(),
+      );
+    }
+    final src = source?.trim() ?? '';
+    if (src.isEmpty) return _fallback();
+    if (src.startsWith('http://') || src.startsWith('https://')) {
+      return Image.network(
+        src,
+        width: width,
+        height: height,
+        fit: fit,
+        loadingBuilder: (context, child, progress) {
+          if (progress == null) return child;
+          return Container(
+            width: width,
+            height: height,
+            color: AppColors.surface,
+            alignment: Alignment.center,
+            child: const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: AppColors.lime,
+              ),
+            ),
+          );
+        },
+        errorBuilder: (_, _, _) => _fallback(),
+      );
+    }
+    return Image.asset(
+      src,
+      width: width,
+      height: height,
+      fit: fit,
+      errorBuilder: (_, _, _) => _fallback(),
     );
   }
 }
@@ -902,14 +994,52 @@ class Avatar extends StatelessWidget {
     required this.name,
     this.size = 40,
     this.tone = AvatarTone.forest,
+    this.imageUrl,
+    this.imageBytes,
   });
 
   final String name;
   final double size;
   final AvatarTone tone;
+  final String? imageUrl;
+  final Uint8List? imageBytes;
+
+  Widget _initialsFallback() => Center(
+        child: Text(
+          initials(name),
+          style: TextStyle(
+            fontSize: size * 0.34,
+            fontWeight: FontWeight.w600,
+            color: tone == AvatarTone.lime ? AppColors.ink : AppColors.lime,
+          ),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
+    final hasBytes = imageBytes != null && imageBytes!.isNotEmpty;
+    final cleanUrl = imageUrl?.trim() ?? '';
+    final hasUrl = cleanUrl.startsWith('http://') || cleanUrl.startsWith('https://');
+
+    Widget content = _initialsFallback();
+    if (hasBytes) {
+      content = Image.memory(
+        imageBytes!,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => _initialsFallback(),
+      );
+    } else if (hasUrl) {
+      content = Image.network(
+        cleanUrl,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => _initialsFallback(),
+      );
+    }
+
     return Container(
       width: size,
       height: size,
@@ -917,15 +1047,8 @@ class Avatar extends StatelessWidget {
         shape: BoxShape.circle,
         color: tone == AvatarTone.lime ? AppColors.lime : AppColors.forest,
       ),
-      alignment: Alignment.center,
-      child: Text(
-        initials(name),
-        style: TextStyle(
-          fontSize: size * 0.34,
-          fontWeight: FontWeight.w600,
-          color: tone == AvatarTone.lime ? AppColors.ink : AppColors.lime,
-        ),
-      ),
+      clipBehavior: Clip.antiAlias,
+      child: content,
     );
   }
 }
@@ -1006,7 +1129,7 @@ class TopBar extends StatelessWidget {
               ),
             ),
           ),
-          if (right != null) right!,
+          ?right,
         ],
       ),
     );
@@ -1060,7 +1183,7 @@ class PageTitle extends StatelessWidget {
               ],
             ),
           ),
-          if (right != null) right!,
+          ?right,
         ],
       ),
     );
@@ -1095,13 +1218,17 @@ class Section extends StatelessWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: -0.2,
-                    color: AppColors.fg,
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.2,
+                      color: AppColors.fg,
+                    ),
                   ),
                 ),
                 if (action != null)

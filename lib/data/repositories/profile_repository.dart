@@ -71,22 +71,60 @@ class SupabaseProfileRepository implements ProfileRepository {
       );
     }
 
-    final resp = await client.functions.invoke(
-      Env.clerkSyncFunction,
-      headers: {'Authorization': 'Bearer $token'},
-      body: {if (locale != null) 'locale': locale},
-    );
-
-    final data = resp.data;
-    if (resp.status >= 400 || data is! Map) {
-      final err = data is Map ? (data['error']?.toString() ?? 'SYNC_FAILED') : 'SYNC_FAILED';
-      throw RepositorySecurityException('SYNC_FAILED', err);
+    // 1. Primary path: Direct PostgreSQL RPC reading Supabase-verified Clerk JWT claims
+    // (`auth.jwt()`). Works immediately with Supabase Third-Party Auth without needing
+    // Edge Functions deployed.
+    DbProfile? rpcProfile;
+    try {
+      final raw = await client.rpc(
+        'sync_my_clerk_profile',
+        params: {
+          'p_locale': locale,
+          'p_display_name': clerkUser.displayName,
+          'p_avatar_url': clerkUser.avatarUrl,
+        },
+      );
+      if (raw is Map) {
+        rpcProfile = DbProfile.fromJson(Map<String, dynamic>.from(raw));
+      } else if (raw is List && raw.isNotEmpty && raw.first is Map) {
+        rpcProfile = DbProfile.fromJson(Map<String, dynamic>.from(raw.first as Map));
+      }
+    } catch (_) {
+      // Fall through to Edge Function fallback if RPC is not yet applied.
     }
 
-    final profileJson = Map<String, dynamic>.from(
-      (data['profile'] as Map?) ?? const <String, dynamic>{},
+    // If RPC succeeded and verification status matches (or Edge Function is unnecessary), return immediately.
+    if (rpcProfile != null &&
+        (rpcProfile.emailVerified || !clerkUser.emailVerified)) {
+      return rpcProfile;
+    }
+
+    // 2. Secondary path: Edge Function `clerk-sync-profile` (fetches authoritative
+    // verification timestamps from Clerk Backend API when JWT custom claims omit `email_verified`).
+    try {
+      final resp = await client.functions.invoke(
+        Env.clerkSyncFunction,
+        headers: {'Authorization': 'Bearer $token'},
+        body: {'locale': ?locale},
+      );
+
+      final data = resp.data;
+      if (resp.status < 400 && data is Map) {
+        final profileJson = Map<String, dynamic>.from(
+          (data['profile'] as Map?) ?? const <String, dynamic>{},
+        );
+        return DbProfile.fromJson(profileJson);
+      }
+    } catch (_) {
+      if (rpcProfile != null) return rpcProfile;
+    }
+
+    if (rpcProfile != null) return rpcProfile;
+
+    throw const RepositorySecurityException(
+      'SYNC_FAILED',
+      'Unable to synchronize Clerk user profile with Supabase. Ensure Clerk session token includes "role": "authenticated" and run the latest SQL migration.',
     );
-    return DbProfile.fromJson(profileJson);
   }
 
   @override
@@ -150,7 +188,7 @@ class SupabaseProfileRepository implements ProfileRepository {
 }
 
 /// Deterministic in-memory mirror of Supabase PostgreSQL `profiles` + `tenants` + `tenant_members`
-/// enforcing identical uniqueness, 2x2 verification policy, column privileges, and RLS tenant isolation.
+/// enforcing identical uniqueness, email-only verification policy, column privileges, and RLS tenant isolation.
 class InMemoryProfileRepository implements ProfileRepository {
   int _uuidSeq = 1;
   final Map<String, DbProfile> _profilesByClerkId = {};
@@ -198,37 +236,6 @@ class InMemoryProfileRepository implements ProfileRepository {
       );
     }
 
-    String? normalizedPhone;
-    if (clerkUser.phoneNumber != null &&
-        clerkUser.phoneNumber!.trim().isNotEmpty) {
-      normalizedPhone = ClerkPhoneValidator.normalizeE164(
-        clerkUser.phoneNumber!,
-      );
-      if (normalizedPhone == null) {
-        throw const RepositorySecurityException(
-          'INVALID_PHONE',
-          'phone_number must be valid international E.164.',
-        );
-      }
-    }
-
-    // Prevent duplicate verified phone ownership across distinct Clerk users.
-    // Note: Unverified matching phone/email NEVER merges into another Clerk user's profile!
-    if (normalizedPhone != null && clerkUser.phoneVerified) {
-      final conflict = _profilesByClerkId.values.any(
-        (p) =>
-            p.phoneNumber == normalizedPhone &&
-            p.phoneVerified &&
-            p.clerkUserId != clerkId,
-      );
-      if (conflict) {
-        throw const RepositorySecurityException(
-          'PHONE_ALREADY_USED',
-          'Verified phone number already belongs to another Clerk identity.',
-        );
-      }
-    }
-
     if (clerkUser.username != null && clerkUser.username!.trim().isNotEmpty) {
       final lowerUser = clerkUser.username!.trim().toLowerCase();
       final usernameConflict = _profilesByClerkId.values.any(
@@ -260,13 +267,9 @@ class InMemoryProfileRepository implements ProfileRepository {
                 'Player',
             username: clerkUser.username,
             email: clerkUser.email?.toLowerCase(),
-            phoneNumber: normalizedPhone,
             avatarUrl: clerkUser.avatarUrl,
             emailVerifiedAt: clerkUser.emailVerified
                 ? (clerkUser.emailVerifiedAt ?? now)
-                : null,
-            phoneVerifiedAt: clerkUser.phoneVerified
-                ? (clerkUser.phoneVerifiedAt ?? now)
                 : null,
             locale: resolvedLocale,
             isActive: true,
@@ -278,17 +281,11 @@ class InMemoryProfileRepository implements ProfileRepository {
             username: clerkUser.username ?? existing.username,
             email: clerkUser.email?.toLowerCase(),
             clearEmail: clerkUser.email == null,
-            phoneNumber: normalizedPhone,
-            clearPhone: normalizedPhone == null,
             avatarUrl: clerkUser.avatarUrl ?? existing.avatarUrl,
             emailVerifiedAt: clerkUser.emailVerified
                 ? (clerkUser.emailVerifiedAt ?? existing.emailVerifiedAt ?? now)
                 : null,
             clearEmailVerifiedAt: !clerkUser.emailVerified,
-            phoneVerifiedAt: clerkUser.phoneVerified
-                ? (clerkUser.phoneVerifiedAt ?? existing.phoneVerifiedAt ?? now)
-                : null,
-            clearPhoneVerifiedAt: !clerkUser.phoneVerified,
             locale: resolvedLocale,
             updatedAt: now,
           );
@@ -332,8 +329,8 @@ class InMemoryProfileRepository implements ProfileRepository {
     }
     if (!me.accessAllowed) {
       throw const RepositorySecurityException(
-        'CONTACT_VERIFICATION_REQUIRED',
-        'Verify email or phone before updating profile.',
+        'EMAIL_VERIFICATION_REQUIRED',
+        'Verify your email address before updating your profile.',
       );
     }
 
@@ -398,7 +395,9 @@ class InMemoryProfileRepository implements ProfileRepository {
 ProfileRepository createDefaultProfileRepository({
   required ClerkAuthService clerkAuth,
 }) {
-  if (SupabaseService.isInitialized && !Env.useMockData) {
+  if (SupabaseService.isInitialized &&
+      Env.appEnv != 'test' &&
+      (Env.hasClerkConfig || !Env.useMockData)) {
     return SupabaseProfileRepository(
       client: SupabaseService.client,
       clerkAuth: clerkAuth,

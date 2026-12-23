@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
+import '../../core/i18n/app_l10n.dart';
 import '../../data/models.dart';
 import '../../state/app_store.dart';
 import '../../state/nav_stack.dart';
@@ -10,15 +11,22 @@ import 'player_bookings_notices.dart';
 import 'player_gate.dart';
 import 'player_home_explore.dart';
 import 'player_profile.dart';
+import 'player_profile_setup.dart';
 
 class PlayerApp extends StatelessWidget {
   const PlayerApp({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final authed =
-        context.select<AppStore, bool>((s) => s.flags.playerAuthed);
-    return authed ? const _PlayerMain() : const PlayerGate();
+    final gate = context.select<AppStore, ({bool authed, bool profileDone})>(
+      (s) => (
+        authed: s.flags.playerAuthed,
+        profileDone: s.flags.playerProfileCompleted,
+      ),
+    );
+    if (!gate.authed) return const PlayerGate();
+    if (!gate.profileDone) return const PlayerProfileSetupScreen();
+    return const _PlayerMain();
   }
 }
 
@@ -177,6 +185,7 @@ class _PlayerMainState extends State<_PlayerMain> {
         PlayerTab.profile => ProfileTab(ctx: ctx),
       };
 
+      final l10n = AppL10n.of(context);
       content = Column(
         children: [
           Expanded(child: tabView),
@@ -184,30 +193,30 @@ class _PlayerMainState extends State<_PlayerMain> {
             value: _tab,
             onChanged: _setTab,
             items: [
-              const PgTabItem(
+              PgTabItem(
                 value: PlayerTab.home,
-                label: 'Home',
+                label: l10n('nav.home'),
                 icon: LucideIcons.house,
               ),
-              const PgTabItem(
+              PgTabItem(
                 value: PlayerTab.explore,
-                label: 'Explore',
+                label: l10n('nav.explore'),
                 icon: LucideIcons.compass,
               ),
               PgTabItem(
                 value: PlayerTab.bookings,
-                label: 'Bookings',
+                label: l10n('nav.bookings'),
                 icon: LucideIcons.calendarDays,
                 badge: pendingCount,
               ),
-              const PgTabItem(
+              PgTabItem(
                 value: PlayerTab.saved,
-                label: 'Saved',
+                label: l10n('nav.saved'),
                 icon: LucideIcons.heart,
               ),
-              const PgTabItem(
+              PgTabItem(
                 value: PlayerTab.profile,
-                label: 'Profile',
+                label: l10n('nav.profile'),
                 icon: LucideIcons.user,
               ),
             ],

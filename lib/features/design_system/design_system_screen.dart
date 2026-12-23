@@ -339,9 +339,9 @@ class _DesignSystemScreenState extends State<DesignSystemScreen> {
                               ),
                               const SizedBox(height: 12),
                               const Field(
-                                label: 'Phone',
-                                value: '+212 6 61',
-                                error: 'Use format +212 6XX XX XX XX',
+                                label: 'Username',
+                                value: 'yb',
+                                error: 'Username must be at least 3 characters',
                               ),
                               const SizedBox(height: 12),
                               PgSelect(

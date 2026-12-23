@@ -42,10 +42,9 @@ const Map<PlanId, Color> planColor = {
 };
 
 int computeMrr(AppStore s) {
-  return 9560 +
-      s.tenants
-          .where((t) => t.status != TenantStatus.suspended)
-          .fold<int>(0, (a, t) => a + planById(t.plan).monthly);
+  return s.tenants
+      .where((t) => t.status != TenantStatus.suspended)
+      .fold<int>(0, (a, t) => a + planById(t.plan).monthly);
 }
 
 class AdminPanel extends StatelessWidget {
@@ -107,7 +106,7 @@ class AdminPanel extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (action != null) action!,
+                  ?action,
                 ],
               ),
             ),

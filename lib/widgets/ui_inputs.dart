@@ -8,12 +8,16 @@ class Field extends StatefulWidget {
     super.key,
     this.label,
     this.icon,
+    this.suffix,
     this.hint,
     this.error,
     this.placeholder,
     this.value,
     this.onChanged,
+    this.onSubmitted,
     this.keyboardType,
+    this.textInputAction,
+    this.autofillHints,
     this.obscureText = false,
     this.readOnly = false,
     this.onTap,
@@ -23,12 +27,16 @@ class Field extends StatefulWidget {
 
   final String? label;
   final IconData? icon;
+  final Widget? suffix;
   final String? hint;
   final String? error;
   final String? placeholder;
   final String? value;
   final ValueChanged<String>? onChanged;
+  final ValueChanged<String>? onSubmitted;
   final TextInputType? keyboardType;
+  final TextInputAction? textInputAction;
+  final Iterable<String>? autofillHints;
   final bool obscureText;
   final bool readOnly;
   final VoidCallback? onTap;
@@ -113,7 +121,10 @@ class _FieldState extends State<Field> {
                   controller: _ctrl,
                   focusNode: _focus,
                   onChanged: widget.onChanged,
+                  onSubmitted: widget.onSubmitted,
                   keyboardType: widget.keyboardType,
+                  textInputAction: widget.textInputAction,
+                  autofillHints: widget.autofillHints,
                   obscureText: widget.obscureText,
                   readOnly: widget.readOnly,
                   onTap: widget.onTap,
@@ -133,6 +144,10 @@ class _FieldState extends State<Field> {
                   ),
                 ),
               ),
+              if (widget.suffix != null) ...[
+                const SizedBox(width: 8),
+                widget.suffix!,
+              ],
             ],
           ),
         ),

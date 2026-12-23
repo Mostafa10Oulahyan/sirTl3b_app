@@ -41,49 +41,38 @@ class _OverviewPageState extends State<OverviewPage> {
     ];
     final series = _metric == 'bookings'
         ? <double>[
-            420,
-            610,
-            780,
-            940,
-            1180,
-            1390,
-            1610,
-            1820,
-            2140,
-            2380,
-            2690,
-            (3010 + s.bookings.length).toDouble(),
+            for (int i = 0; i < 12; i++)
+              () {
+                final m = DateTime(now.year, now.month - 11 + i, 1);
+                return s.bookings
+                    .where((b) {
+                      final dt = fromKey(b.date);
+                      return dt.year == m.year && dt.month == m.month;
+                    })
+                    .length
+                    .toDouble();
+              }(),
           ]
         : <double>[
-            1900,
-            2600,
-            3300,
-            4100,
-            4900,
-            5800,
-            6900,
-            7800,
-            8900,
-            10200,
-            11400,
+            for (int i = 0; i < 11; i++) 0,
             mrr.toDouble(),
           ];
 
-    const baseCounts = {
-      PlanId.starter: 14,
-      PlanId.pro: 18,
-      PlanId.business: 8,
-    };
     final dist = [
       for (final p in PlanId.values)
         (
           p: p,
-          n: s.tenants.where((t) => t.plan == p).length + baseCounts[p]!,
+          n: s.tenants.where((t) => t.plan == p).length,
         ),
     ];
     final totalDist = dist.fold<int>(0, (a, d) => a + d.n);
     final recentTenants = [...s.tenants]
       ..sort((a, b) => b.registered.compareTo(a.registered));
+    final uniquePlayers = s.bookings
+        .map((b) => b.customer.id)
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -94,14 +83,14 @@ class _OverviewPageState extends State<OverviewPage> {
           spacing: 12,
           runSpacing: 12,
           children: [
-            const Column(
+            Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Good afternoon, Salma',
-                  style: TextStyle(fontSize: 14, color: AppColors.muted),
+                  'Welcome, ${s.profile.name.split(' ').first}',
+                  style: const TextStyle(fontSize: 14, color: AppColors.muted),
                 ),
-                Text(
+                const Text(
                   'Platform overview',
                   style: TextStyle(
                     fontSize: 24,
@@ -137,39 +126,39 @@ class _OverviewPageState extends State<OverviewPage> {
             final kpis = [
               AdminKpi(
                 label: 'Total tenants',
-                value: '${s.tenants.length + 40}',
-                delta: '+6',
+                value: '${s.tenants.length}',
+                delta: 'Live',
                 icon: LucideIcons.building2,
               ),
               AdminKpi(
                 label: 'Total pitches',
-                value: '${s.pitches.length + 289}',
-                delta: '+21',
+                value: '${s.pitches.length}',
+                delta: 'Live',
                 icon: LucideIcons.store,
               ),
-              const AdminKpi(
-                label: 'Total players',
-                value: '12,480',
-                delta: '+14.2%',
+              AdminKpi(
+                label: 'Active players',
+                value: NumberFormat('#,##0').format(uniquePlayers),
+                delta: 'Live',
                 icon: LucideIcons.users,
               ),
               AdminKpi(
                 label: 'Total bookings',
-                value: NumberFormat('#,##0').format(18240 + s.bookings.length),
-                delta: '+11.8%',
+                value: NumberFormat('#,##0').format(s.bookings.length),
+                delta: 'Live',
                 icon: LucideIcons.calendarDays,
               ),
               AdminKpi(
                 label: 'MRR',
                 value: fmtDH(mrr),
-                delta: '+9.4%',
+                delta: 'Live',
                 icon: LucideIcons.wallet,
               ),
               AdminKpi(
                 label: 'Active subscriptions',
                 value:
-                    '${s.tenants.where((t) => t.status == TenantStatus.active).length + 34}',
-                delta: '+4',
+                    '${s.tenants.where((t) => t.status == TenantStatus.active).length}',
+                delta: 'Live',
                 icon: LucideIcons.creditCard,
               ),
             ];
@@ -217,21 +206,31 @@ class _OverviewPageState extends State<OverviewPage> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 4),
                     child: Text(
-                      '+${_metric == 'bookings' ? '12.0' : '9.4'}%',
-                      style: const TextStyle(
-                        fontSize: 14,
+                      'Database total',
+                      style: TextStyle(
+                        fontSize: 13,
                         fontWeight: FontWeight.w500,
-                        color: AppColors.lime,
+                        color: AppColors.muted,
                       ),
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: 20),
-              LineChart(values: series, labels: months, height: 220),
+              if (series.every((v) => v <= 0))
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 32),
+                  child: Text(
+                    'Insufficient historical records to plot a 12-month growth curve yet.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 13, color: AppColors.muted),
+                  ),
+                )
+              else
+                LineChart(values: series, labels: months, height: 220),
             ],
           ),
         ),
@@ -824,7 +823,7 @@ class _TenantDetailPageState extends State<TenantDetailPage> {
             StaffMember(
               id: 'x1',
               name: '${t.owner.split(' ').first}’s manager',
-              phone: '+212 6 60 00 11 22',
+              email: 'manager@${t.email.split('@').last}',
               role: StaffRole.manager,
               status: StaffStatus.active,
               permissions: const {},
@@ -991,8 +990,6 @@ class _TenantDetailPageState extends State<TenantDetailPage> {
                 const SizedBox(height: 10),
                 _iconLine(LucideIcons.mail, t.email),
                 const SizedBox(height: 10),
-                _iconLine(LucideIcons.phone, t.phone),
-                const SizedBox(height: 10),
                 _iconLine(LucideIcons.globe, '${t.city}, Morocco'),
               ],
             ),
@@ -1112,7 +1109,7 @@ class _TenantDetailPageState extends State<TenantDetailPage> {
             pad: false,
             child: AdminTable(
               minWidth: 640,
-              headers: const ['Name', 'Role', 'Phone', 'Status'],
+              headers: const ['Name', 'Role', 'Email', 'Status'],
               flexes: const [20, 10, 14, 10],
               rows: [
                 for (int i = 0; i < ts.length; i++)
@@ -1129,7 +1126,7 @@ class _TenantDetailPageState extends State<TenantDetailPage> {
                       ),
                       Text(ts[i].role.label),
                       Text(
-                        ts[i].phone,
+                        ts[i].email,
                         style: const TextStyle(color: AppColors.muted),
                       ),
                       Align(

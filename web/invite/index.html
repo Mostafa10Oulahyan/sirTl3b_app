@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SIR TL3B · Staff Invitation</title>
+  <style>
+    :root { --bg:#0A0E0B; --surface:#1A211B; --lime:#B8F36B; --fg:#F5F7F3; --muted:#8C9A8E; --line:rgba(255,255,255,0.1); }
+    * { box-sizing:border-box; }
+    body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px;
+      background:radial-gradient(circle at top, #1D382B 0%, var(--bg) 60%); color:var(--fg);
+      font-family:Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .card { width:100%; max-width:440px; background:var(--surface); border:1px solid var(--line);
+      border-radius:20px; padding:28px; box-shadow:0 24px 60px rgba(0,0,0,0.45); }
+    .kicker { color:var(--lime); font-size:11px; font-weight:700; letter-spacing:1.6px; text-transform:uppercase; margin:0 0 8px; }
+    h1 { font-size:22px; margin:0 0 10px; line-height:1.2; }
+    p { color:var(--muted); font-size:14px; line-height:1.5; margin:0 0 18px; }
+    .btn { display:block; width:100%; text-align:center; text-decoration:none; font-weight:700; font-size:14px;
+      padding:13px 16px; border-radius:12px; border:none; cursor:pointer; margin-bottom:10px; }
+    .primary { background:var(--lime); color:#101510; }
+    .secondary { background:rgba(255,255,255,0.06); color:var(--fg); border:1px solid var(--line); }
+    .code-box { background:#101510; border:1px solid var(--line); border-radius:10px; padding:10px 12px;
+      font-family:monospace; font-size:12px; color:var(--lime); word-break:break-all; margin:12px 0; }
+    .note { font-size:12px; color:var(--muted); margin-top:12px; }
+    .links { text-align:center; margin-top:14px; font-size:12px; }
+    .links a { color:var(--lime); text-decoration:none; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <p class="kicker">SIR TL3B · Morocco</p>
+    <h1>You’re invited to a Staff Space</h1>
+    <p>Open this invitation in the SIR TL3B app or continue directly in the Web App to review the venue, role, and permissions before accepting.</p>
+    <a id="openWeb" class="btn primary" href="https://app.sirt3lb.app">Continue in Web App</a>
+    <a id="openNative" class="btn secondary" href="io.sirtl3b.app://invite">Open in Mobile App</a>
+    <a id="downloadApp" class="btn secondary" href="https://sirt3lb.app/download">Download Android / iOS App</a>
+    <div id="tokenBlock" style="display:none;">
+      <p class="note">Installing the app first? Copy this invitation code, then open <strong>Profile → Tenant &amp; Staff Spaces → Join Staff Space</strong> after signing in:</p>
+      <div id="tokenText" class="code-box"></div>
+      <button id="copyBtn" class="btn secondary" type="button">Copy Invitation Code</button>
+    </div>
+    <div class="links"><a href="https://sirt3lb.app">sirt3lb.app</a></div>
+  </main>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var token = (params.get('token') || params.get('invite') || '').trim();
+      if (!token) {
+        var match = window.location.pathname.match(/\/invite\/([^\/?#]+)/i);
+        if (match && match[1]) token = decodeURIComponent(match[1]).trim();
+      }
+
+      var isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+      var webOrigin = isLocal ? window.location.origin : 'https://app.sirt3lb.app';
+      var siteOrigin = isLocal ? window.location.origin : 'https://sirt3lb.app';
+
+      var webLink = document.getElementById('openWeb');
+      var nativeLink = document.getElementById('openNative');
+      var downloadLink = document.getElementById('downloadApp');
+      var tokenBlock = document.getElementById('tokenBlock');
+      var tokenText = document.getElementById('tokenText');
+      var copyBtn = document.getElementById('copyBtn');
+
+      if (token) {
+        try { localStorage.setItem('sirtl3b_pending_invite_token', token); } catch (e) {}
+        webLink.href = webOrigin + '/?invite=' + encodeURIComponent(token);
+        nativeLink.href = 'io.sirtl3b.app://invite/' + encodeURIComponent(token);
+        downloadLink.href = siteOrigin + '/download?invite=' + encodeURIComponent(token);
+        tokenText.textContent = token;
+        tokenBlock.style.display = 'block';
+        copyBtn.addEventListener('click', function () {
+          navigator.clipboard.writeText(token).then(function () {
+            copyBtn.textContent = 'Copied!';
+          });
+        });
+      } else {
+        webLink.href = webOrigin;
+        downloadLink.href = siteOrigin + '/download';
+      }
+    })();
+  </script>
+</body>
+</html>

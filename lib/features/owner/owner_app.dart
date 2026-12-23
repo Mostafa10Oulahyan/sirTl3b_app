@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
+import '../../core/i18n/app_l10n.dart';
+import '../../core/theme/tokens.dart';
 import '../../data/models.dart';
 import '../../state/app_store.dart';
 import '../../state/nav_stack.dart';
@@ -8,6 +10,7 @@ import '../../widgets/ui.dart';
 import '../player/player_bookings_notices.dart';
 import '../venue/venue_widgets.dart';
 import 'owner_calendar.dart';
+import 'owner_call_settings.dart';
 import 'owner_dashboard.dart';
 import 'owner_more.dart';
 import 'owner_onboarding.dart';
@@ -18,9 +21,34 @@ class OwnerApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final onboarded =
-        context.select<AppStore, bool>((s) => s.flags.ownerOnboarded);
-    return onboarded ? const _OwnerMain() : const OwnerOnboarding();
+    final s = context.watch<AppStore>();
+    if (!s.canAccessRole(Role.owner)) {
+      return ColoredBox(
+        color: AppColors.ink,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const EmptyState(
+                  icon: LucideIcons.building2,
+                  title: 'Owner workspace required',
+                  body:
+                      'You need an active owner membership to manage a venue workspace.',
+                ),
+                const SizedBox(height: 16),
+                PgButton(
+                  onPressed: () => s.setRole(Role.player),
+                  child: const Text('Return to Player'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    return s.flags.ownerOnboarded ? const _OwnerMain() : const OwnerOnboarding();
   }
 }
 
@@ -116,6 +144,7 @@ class _OwnerMainState extends State<_OwnerMain> {
             onOpenBooking: openBooking,
           ),
         'staff' => StaffManagementScreen(key: key, nav: _nav),
+        'callSettings' => OwnerCallSettingsScreen(key: key, nav: _nav),
         'pricing' => PricingScreen(key: key, nav: _nav),
         'availability' => AvailabilityMgmtScreen(
             key: key,
@@ -168,6 +197,7 @@ class _OwnerMainState extends State<_OwnerMain> {
         OwnerTab.more => MoreTab(nav: _nav),
       };
 
+      final l10n = AppL10n.of(context);
       content = Column(
         children: [
           Expanded(child: body),
@@ -175,30 +205,30 @@ class _OwnerMainState extends State<_OwnerMain> {
             value: _tab,
             onChanged: _setTab,
             items: [
-              const PgTabItem(
+              PgTabItem(
                 value: OwnerTab.dashboard,
-                label: 'Home',
+                label: l10n('nav.home'),
                 icon: LucideIcons.layoutDashboard,
               ),
-              const PgTabItem(
+              PgTabItem(
                 value: OwnerTab.calendar,
-                label: 'Calendar',
+                label: l10n('nav.calendar'),
                 icon: LucideIcons.calendarDays,
               ),
               PgTabItem(
                 value: OwnerTab.requests,
-                label: 'Requests',
+                label: l10n('nav.requests'),
                 icon: LucideIcons.inbox,
                 badge: pending,
               ),
-              const PgTabItem(
+              PgTabItem(
                 value: OwnerTab.pitches,
-                label: 'Pitches',
+                label: l10n('nav.pitches'),
                 icon: LucideIcons.building2,
               ),
-              const PgTabItem(
+              PgTabItem(
                 value: OwnerTab.more,
-                label: 'More',
+                label: l10n('nav.more'),
                 icon: LucideIcons.settings,
               ),
             ],

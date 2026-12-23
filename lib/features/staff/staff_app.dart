@@ -1,7 +1,7 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
+import '../../core/i18n/app_l10n.dart';
 import '../../core/theme/tokens.dart';
 import '../../core/utils/format.dart';
 import '../../data/models.dart';
@@ -15,219 +15,63 @@ class StaffApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final authed = context.select<AppStore, bool>((s) => s.flags.staffAuthed);
-    return authed ? const _StaffMain() : const _StaffLogin();
-  }
-}
-
-class _StaffLogin extends StatefulWidget {
-  const _StaffLogin();
-
-  @override
-  State<_StaffLogin> createState() => _StaffLoginState();
-}
-
-class _StaffLoginState extends State<_StaffLogin> {
-  String _pin = '';
-  bool _err = false;
-  Timer? _timer;
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  void _press(String k, StaffMember me, AppStore s) {
-    setState(() => _err = false);
-    if (k == 'del') {
-      if (_pin.isNotEmpty) {
-        setState(() => _pin = _pin.substring(0, _pin.length - 1));
-      }
-      return;
-    }
-    if (_pin.length >= 4) return;
-    final next = '$_pin$k';
-    setState(() => _pin = next);
-    if (next.length == 4) {
-      _timer?.cancel();
-      _timer = Timer(const Duration(milliseconds: 250), () {
-        if (!mounted) return;
-        if (next == '2580') {
-          s.setFlag(staffAuthed: true);
-          s.toast('Shift started · welcome ${me.name.split(' ').first}');
-        } else {
-          setState(() {
-            _err = true;
-            _pin = '';
-          });
-        }
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
     final s = context.watch<AppStore>();
-    final me = s.staff.firstWhere((x) => x.id == 's2');
-    const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'];
-
-    return ColoredBox(
-      color: AppColors.ink,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 24, 24, 32),
-        child: Column(
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    if (!s.canAccessRole(Role.staff)) {
+      return ColoredBox(
+        color: AppColors.ink,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                const Logo(size: 24),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.06),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: const Text(
-                    'STAFF',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.muted,
-                    ),
-                  ),
+                const EmptyState(
+                  icon: LucideIcons.lock,
+                  title: 'Staff access required',
+                  body:
+                      'You need an active staff membership in a venue workspace to access this view.',
+                ),
+                const SizedBox(height: 16),
+                PgButton(
+                  onPressed: () => s.setRole(Role.player),
+                  child: const Text('Return to Player'),
                 ),
               ],
             ),
-            const SizedBox(height: 40),
-            Avatar(name: me.name, size: 72),
-            const SizedBox(height: 16),
-            const Text(
-              'ATLAS SPORTS GROUP',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 1.68,
-                color: AppColors.muted,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Hi, ${me.name.split(' ').first}',
-              style: const TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.w600,
-                color: AppColors.fg,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Text(
-                  '${me.phone} · ',
-                  style: const TextStyle(fontSize: 14, color: AppColors.muted),
-                ),
-                GestureDetector(
-                  onTap: () => s.toast(
-                    'Ask your manager to switch accounts',
-                    ToastTone.info,
-                  ),
-                  child: const Text(
-                    'Not you?',
-                    style: TextStyle(fontSize: 14, color: AppColors.lime),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 32),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                for (int i = 0; i < 4; i++)
-                  Container(
-                    margin: EdgeInsets.only(right: i < 3 ? 16 : 0),
-                    width: 14,
-                    height: 14,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: _err
-                          ? AppColors.bad
-                          : i < _pin.length
-                              ? AppColors.lime
-                              : Colors.transparent,
-                      border: Border.all(
-                        width: 2,
-                        color: _err
-                            ? AppColors.bad
-                            : i < _pin.length
-                                ? AppColors.lime
-                                : Colors.white.withValues(alpha: 0.25),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Text(
-              _err
-                  ? 'Incorrect PIN, try again'
-                  : 'Enter your 4-digit PIN · demo 2580',
-              style: TextStyle(
-                fontSize: 14,
-                color: _err ? AppColors.bad : AppColors.muted,
-              ),
-            ),
-            const Spacer(),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 300),
-              child: GridView.count(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                crossAxisCount: 3,
-                mainAxisSpacing: 12,
-                crossAxisSpacing: 12,
-                childAspectRatio: 1.4,
-                children: [
-                  for (final k in keys)
-                    if (k.isEmpty)
-                      const SizedBox.shrink()
-                    else
-                      Material(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(16),
-                        child: InkWell(
-                          onTap: () => _press(k, me, s),
-                          borderRadius: BorderRadius.circular(16),
-                          child: Center(
-                            child: k == 'del'
-                                ? const Icon(
-                                    LucideIcons.delete,
-                                    size: 22,
-                                    color: AppColors.fg,
-                                  )
-                                : Text(
-                                    k,
-                                    style: const TextStyle(
-                                      fontSize: 24,
-                                      fontWeight: FontWeight.w600,
-                                      color: AppColors.fg,
-                                    ),
-                                  ),
-                          ),
-                        ),
-                      ),
-                ],
-              ),
-            ),
-          ],
+          ),
         ),
-      ),
-    );
+      );
+    }
+    return const _StaffMain();
   }
+}
+
+StaffMember _resolveCurrentStaff(AppStore s) {
+  final ws = s.activeWorkspace;
+  final existing = s.staff
+      .where((x) => s.profile.email.isNotEmpty && x.email == s.profile.email)
+      .firstOrNull;
+  if (existing != null) return existing;
+  return StaffMember(
+    id: ws?.memberId ?? s.profile.id,
+    name: s.profile.name,
+    email: s.profile.email,
+    role: ws?.role == 'manager' || ws?.role == 'owner'
+        ? StaffRole.manager
+        : ws?.role == 'receptionist'
+            ? StaffRole.receptionist
+            : StaffRole.groundskeeper,
+    status: StaffStatus.active,
+    permissions: {
+      PermKey.bookings: s.hasTenantPermission('view_bookings'),
+      PermKey.requests: s.hasTenantPermission('manage_bookings'),
+      PermKey.checkin: s.hasTenantPermission('record_attendance'),
+      PermKey.walkins: s.hasTenantPermission('create_walkin_bookings'),
+      PermKey.revenue: s.hasTenantPermission('view_reports') ||
+          s.hasTenantPermission('manage_payments'),
+      PermKey.settings: s.hasTenantPermission('manage_settings'),
+    },
+  );
 }
 
 enum _StaffTab { today, requests, walkin, activity }
@@ -270,7 +114,7 @@ class _StaffMainState extends State<_StaffMain> {
   Widget build(BuildContext context) {
     final v = useVenue(context);
     final s = v.store;
-    final me = s.staff.firstWhere((x) => x.id == 's2');
+    final me = _resolveCurrentStaff(s);
 
     final r = s.navRequest;
     if (r != null && r.role == Role.staff && !handledNav.contains(r.n)) {
@@ -387,6 +231,7 @@ class _StaffMainState extends State<_StaffMain> {
           ),
       };
 
+      final l10n = AppL10n.of(context);
       content = Column(
         children: [
           Expanded(child: body),
@@ -394,26 +239,26 @@ class _StaffMainState extends State<_StaffMain> {
             value: _tab,
             onChanged: _setTab,
             items: [
-              const PgTabItem(
+              PgTabItem(
                 value: _StaffTab.today,
-                label: 'Today',
+                label: l10n('nav.today'),
                 icon: LucideIcons.calendarDays,
               ),
               PgTabItem(
                 value: _StaffTab.requests,
-                label: 'Requests',
+                label: l10n('nav.requests'),
                 icon: LucideIcons.inbox,
                 badge: pending,
               ),
-              const PgTabItem(
+              PgTabItem(
                 value: _StaffTab.walkin,
-                label: 'Walk-in',
+                label: l10n('nav.walkin'),
                 icon: LucideIcons.userPlus,
               ),
-              const PgTabItem(
+              PgTabItem(
                 value: _StaffTab.activity,
-                label: 'Activity',
-                icon: LucideIcons.activity,
+                label: l10n('nav.activity'),
+                icon: LucideIcons.clipboardList,
               ),
             ],
           ),
@@ -458,7 +303,7 @@ class _TodayTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final v = useVenue(context);
     final s = v.store;
-    final me = s.staff.firstWhere((x) => x.id == 's2');
+    final me = _resolveCurrentStaff(s);
 
     final today = v.venueBookings
         .where((b) =>
@@ -532,9 +377,9 @@ class _TodayTab extends StatelessWidget {
                 ),
               ),
               PgIconButton(
-                icon: LucideIcons.logOut,
-                label: 'End shift',
-                onPressed: () => s.setFlag(staffAuthed: false),
+                icon: LucideIcons.arrowLeftRight,
+                label: 'Switch workspace',
+                onPressed: () => showWorkspaceSwitcherSheet(context),
               ),
             ],
           ),

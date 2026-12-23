@@ -1,79 +1,41 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:app_links/app_links.dart';
 import 'package:clerk_auth/clerk_auth.dart' as clerk;
 import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../env/env.dart';
+import 'clerk_backend_factory.dart';
+import 'clerk_platform_http_service.dart';
 
-/// International E.164 phone utilities supporting Morocco (`+212`) and global numbers.
-class ClerkPhoneValidator {
-  ClerkPhoneValidator._();
-
-  static final RegExp _stripChars = RegExp(r'[\s\-\.\(\)]');
-  static final RegExp _e164Regex = RegExp(r'^\+[1-9][0-9]{7,14}$');
-  static final RegExp _maLocalWithZero = RegExp(r'^0[5-9][0-9]{8}$');
-  static final RegExp _maLocalNineDigits = RegExp(r'^[5-9][0-9]{8}$');
-  static final RegExp _maNoPlus = RegExp(r'^212[5-9][0-9]{8}$');
-  static final RegExp _doubleZeroPrefix = RegExp(r'^00[1-9][0-9]{6,13}$');
-
-  /// Normalizes Moroccan local numbers (`0612345678`, `612345678`, `00212612345678`)
-  /// and international numbers (`+33612345678`, `+14155552671`) into canonical E.164.
-  /// Returns `null` if invalid.
-  static String? normalizeE164(String raw, {String defaultCountryCode = '+212'}) {
-    var cleaned = raw.trim().replaceAll(_stripChars, '');
-    if (cleaned.isEmpty) return null;
-
-    if (_doubleZeroPrefix.hasMatch(cleaned)) {
-      cleaned = '+${cleaned.substring(2)}';
-    } else if (_maNoPlus.hasMatch(cleaned)) {
-      cleaned = '+$cleaned';
-    } else if (_maLocalWithZero.hasMatch(cleaned)) {
-      cleaned = '$defaultCountryCode${cleaned.substring(1)}';
-    } else if (_maLocalNineDigits.hasMatch(cleaned)) {
-      cleaned = '$defaultCountryCode$cleaned';
-    } else if (!cleaned.startsWith('+') && defaultCountryCode.startsWith('+')) {
-      final candidate = '$defaultCountryCode$cleaned';
-      if (_e164Regex.hasMatch(candidate)) {
-        cleaned = candidate;
-      }
-    }
-
-    return _e164Regex.hasMatch(cleaned) ? cleaned : null;
-  }
-
-  static bool isValidE164(String raw) => normalizeE164(raw) != null;
-}
-
-/// Canonical SIR TL3B 2x2 Account Access Policy:
+/// Canonical SIR TL3B Email-Only Account Access Policy:
 ///
-/// | Email verified | Phone verified | Access  |
-/// |----------------|----------------|---------|
-/// | Yes            | No             | Allowed |
-/// | No             | Yes            | Allowed |
-/// | Yes            | Yes            | Allowed |
-/// | No             | No             | Denied  |
+/// A user can access protected application features and make bookings when:
+///   1. They hold an active Clerk session (`isActive == true`).
+///   2. Their email address has been verified by Clerk (`emailVerified == true`).
+///
+/// Phone numbers are never collected, stored, verified, or required.
 class ClerkAccessPolicy {
   ClerkAccessPolicy._();
 
   static bool canAccessProtectedApp({
     required bool emailVerified,
-    required bool phoneVerified,
     bool isActive = true,
   }) {
-    if (!isActive) return false;
-    return emailVerified || phoneVerified;
+    return isActive && emailVerified;
   }
 }
 
 enum ClerkAuthErrorCode {
   invalidEmail,
   weakPassword,
-  invalidPhone,
   duplicateEmail,
-  duplicatePhone,
   invalidCredentials,
-  invalidOtp,
-  expiredOtp,
-  otpLocked,
+  invalidVerificationCode,
+  expiredVerificationCode,
+  verificationLocked,
   rateLimited,
   sessionExpired,
   notAuthenticated,
@@ -107,9 +69,6 @@ class ClerkAuthUser {
     this.email,
     this.emailVerified = false,
     this.emailVerifiedAt,
-    this.phoneNumber,
-    this.phoneVerified = false,
-    this.phoneVerifiedAt,
     this.avatarUrl,
     required this.sessionExpiresAt,
   });
@@ -120,15 +79,11 @@ class ClerkAuthUser {
   final String? email;
   final bool emailVerified;
   final DateTime? emailVerifiedAt;
-  final String? phoneNumber;
-  final bool phoneVerified;
-  final DateTime? phoneVerifiedAt;
   final String? avatarUrl;
   final DateTime sessionExpiresAt;
 
   bool get canAccessApp => ClerkAccessPolicy.canAccessProtectedApp(
         emailVerified: emailVerified,
-        phoneVerified: phoneVerified,
       );
 
   ClerkAuthUser copyWith({
@@ -137,9 +92,6 @@ class ClerkAuthUser {
     String? email,
     bool? emailVerified,
     DateTime? emailVerifiedAt,
-    String? phoneNumber,
-    bool? phoneVerified,
-    DateTime? phoneVerifiedAt,
     String? avatarUrl,
     DateTime? sessionExpiresAt,
   }) {
@@ -150,9 +102,6 @@ class ClerkAuthUser {
       email: email ?? this.email,
       emailVerified: emailVerified ?? this.emailVerified,
       emailVerifiedAt: emailVerifiedAt ?? this.emailVerifiedAt,
-      phoneNumber: phoneNumber ?? this.phoneNumber,
-      phoneVerified: phoneVerified ?? this.phoneVerified,
-      phoneVerifiedAt: phoneVerifiedAt ?? this.phoneVerifiedAt,
       avatarUrl: avatarUrl ?? this.avatarUrl,
       sessionExpiresAt: sessionExpiresAt ?? this.sessionExpiresAt,
     );
@@ -185,13 +134,22 @@ class InMemoryClerkPersistor implements clerk.Persistor {
 
 /// Pluggable Clerk backend contract.
 ///
-/// - Production (`Env.hasClerkConfig && !Env.useMockData`): [LiveClerkSdkBackend] communicates
-///   directly with Clerk Frontend API (`package:clerk_auth`). Clerk generates/validates all OTPs
-///   and dispatches SMS via Svix `sms.created` -> `clerk-webhook` -> Twilio.
-/// - Local dev / automated tests: [MockClerkAuthBackend] simulates Clerk deterministically in memory
-///   without sending real SMS messages.
+/// - Live mode (`Env.hasClerkConfig && Env.appEnv != 'test'`): [LiveClerkSdkBackend]
+///   communicates directly with Clerk Frontend API (`package:clerk_auth`) for
+///   Email/Password, Google OAuth (with deep-link callback), and Clerk Email Verification.
+/// - Local offline fallback / automated tests: [MockClerkAuthBackend] simulates Clerk
+///   deterministically in memory.
 abstract class ClerkAuthBackend {
   ClerkAuthUser? get currentUser;
+
+  /// True when the current app session returned from an external OAuth redirect.
+  bool get returnedFromOAuthRedirect => false;
+
+  /// Returns and clears any deferred startup / OAuth callback error message.
+  String? consumeInitialAuthError() => null;
+
+  /// Optional callback invoked when the underlying SDK updates session state asynchronously.
+  set onBackendStateChanged(VoidCallback? listener) {}
 
   Future<void> initialize();
   void dispose();
@@ -201,7 +159,6 @@ abstract class ClerkAuthBackend {
     required String password,
     String? displayName,
     String? username,
-    String? phoneNumber,
   });
 
   Future<ClerkAuthUser> signInWithEmailPassword({
@@ -211,8 +168,16 @@ abstract class ClerkAuthBackend {
 
   Future<void> requestEmailVerification({String? email});
 
-  Future<ClerkAuthUser> verifyEmailOtp({
+  Future<ClerkAuthUser> verifyEmailCode({
     required String code,
+    String? email,
+  });
+
+  Future<void> requestPasswordReset({required String email});
+
+  Future<ClerkAuthUser> confirmPasswordReset({
+    required String code,
+    required String newPassword,
     String? email,
   });
 
@@ -222,33 +187,100 @@ abstract class ClerkAuthBackend {
     String? mockDisplayName,
   });
 
-  Future<void> requestPhoneOtp({
-    required String phoneNumber,
-  });
-
-  Future<ClerkAuthUser> verifyPhoneOtp({
-    required String phoneNumber,
-    required String code,
-  });
-
   Future<String?> getSessionToken();
 
   Future<void> signOut();
 }
 
+/// Persistent [clerk.Persistor] backed by `SharedPreferences` (`localStorage` on Flutter Web).
+/// Keeps Clerk sessions and `__clerk_db_jwt` alive across page refreshes and OAuth redirects.
+class SharedPrefsClerkPersistor implements clerk.Persistor {
+  SharedPreferences? _prefs;
+  final Map<String, dynamic> _cache = <String, dynamic>{};
+  static const String _prefix = 'clerk_sdk_';
+
+  @override
+  Future<void> initialize() async {
+    _prefs = await SharedPreferences.getInstance();
+    for (final k in _prefs!.getKeys()) {
+      if (!k.startsWith(_prefix)) continue;
+      final shortKey = k.substring(_prefix.length);
+      final raw = _prefs!.getString(k);
+      if (raw == null) continue;
+      try {
+        _cache[shortKey] = jsonDecode(raw);
+      } catch (_) {
+        _cache[shortKey] = raw;
+      }
+    }
+  }
+
+  @override
+  void terminate() {}
+
+  @override
+  FutureOr<T?> read<T>(String key) {
+    final val = _cache[key];
+    if (val is T) return val;
+    return null;
+  }
+
+  @override
+  FutureOr<void> write<T>(String key, T value) async {
+    _cache[key] = value;
+    await _prefs?.setString('$_prefix$key', jsonEncode(value));
+  }
+
+  @override
+  FutureOr<void> delete(String key) async {
+    _cache.remove(key);
+    await _prefs?.remove('$_prefix$key');
+  }
+}
+
 /// Live Clerk SDK backend wrapping `package:clerk_auth/clerk_auth.dart`.
 class LiveClerkSdkBackend implements ClerkAuthBackend {
-  LiveClerkSdkBackend({
+  factory LiveClerkSdkBackend({
     required String publishableKey,
     clerk.Persistor? persistor,
+    clerk.HttpService? httpService,
+  }) {
+    final effectivePersistor = persistor ?? _defaultPersistor();
+    final effectiveHttp =
+        httpService ?? ClerkPlatformHttpService(persistor: effectivePersistor);
+    return LiveClerkSdkBackend._(
+      publishableKey: publishableKey,
+      persistor: effectivePersistor,
+      httpService: effectiveHttp,
+    );
+  }
+
+  LiveClerkSdkBackend._({
+    required String publishableKey,
+    required clerk.Persistor persistor,
+    required clerk.HttpService httpService,
   }) : _auth = clerk.Auth(
           config: clerk.AuthConfig(
             publishableKey: publishableKey,
-            persistor: persistor ?? InMemoryClerkPersistor(),
+            persistor: persistor,
+            httpService: httpService,
             clientRefreshPeriod: Duration.zero,
             telemetryPeriod: Duration.zero,
+            httpConnectionTimeout: const Duration(seconds: 10),
           ),
         );
+
+  static clerk.Persistor _defaultPersistor() {
+    if (Env.appEnv == 'test') {
+      return InMemoryClerkPersistor();
+    }
+    if (kIsWeb) {
+      return SharedPrefsClerkPersistor();
+    }
+    return clerk.DefaultPersistor(
+      getCacheDirectory: getApplicationDocumentsDirectory,
+    );
+  }
 
   final clerk.Auth _auth;
   ClerkAuthUser? _cachedUser;
@@ -259,6 +291,32 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
   @override
   Future<void> initialize() async {
     await _auth.initialize();
+    if (_auth.client.isEmpty) {
+      try {
+        await _auth.refreshClient().timeout(const Duration(seconds: 8));
+      } catch (_) {
+        // Offline cold start: keep cached/empty client until user initiates auth.
+      }
+    }
+
+    // Complete any returning Web OAuth redirect (`?rotating_token_nonce=...` or transferable OAuth).
+    if (kIsWeb) {
+      try {
+        final nonce = Uri.base.queryParameters['rotating_token_nonce'] ??
+            Uri.base.queryParameters['__clerk_ticket'];
+        if (nonce != null && nonce.isNotEmpty && !_auth.isSignedIn) {
+          await _auth.completeOAuthSignIn(token: nonce);
+        }
+        if (!_auth.isSignedIn &&
+            (_auth.signIn?.isTransferable == true ||
+                _auth.signUp?.isTransferable == true)) {
+          await _auth.transfer();
+        }
+      } catch (_) {
+        // Non-fatal if URL params were already consumed on a prior reload.
+      }
+    }
+
     _syncCachedUser();
   }
 
@@ -277,9 +335,7 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
     final emails = u.emailAddresses ?? const <clerk.Email>[];
     final verifiedEmailObj =
         emails.where((e) => e.isVerified).firstOrNull ?? emails.firstOrNull;
-    final phones = u.phoneNumbers ?? const <clerk.PhoneNumber>[];
-    final verifiedPhoneObj =
-        phones.where((p) => p.isVerified).firstOrNull ?? phones.firstOrNull;
+    final hasVerifiedEmail = emails.any((e) => e.isVerified);
 
     final now = DateTime.now().toUtc();
     _cachedUser = ClerkAuthUser(
@@ -287,44 +343,75 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
       displayName: u.hasName ? u.name : u.username,
       username: u.username,
       email: verifiedEmailObj?.identifier ?? u.email,
-      emailVerified: emails.any((e) => e.isVerified),
-      emailVerifiedAt: emails.any((e) => e.isVerified) ? u.updatedAt : null,
-      phoneNumber: verifiedPhoneObj?.identifier ?? u.phoneNumber,
-      phoneVerified: phones.any((p) => p.isVerified),
-      phoneVerifiedAt: phones.any((p) => p.isVerified) ? u.updatedAt : null,
+      emailVerified: hasVerifiedEmail,
+      emailVerifiedAt: hasVerifiedEmail ? u.updatedAt : null,
       avatarUrl: u.imageUrl ?? u.profileImageUrl,
       sessionExpiresAt: now.add(const Duration(hours: 24)),
     );
   }
 
+  String _extractClerkErrorMessage(clerk.ClerkError error) {
+    final extErrors = error.errors?.errors;
+    if (extErrors != null && extErrors.isNotEmpty) {
+      final first = extErrors.first;
+      final longMsg = first.longMessage?.trim();
+      if (longMsg != null && longMsg.isNotEmpty) return longMsg;
+      final shortMsg = first.message.trim();
+      if (shortMsg.isNotEmpty) return shortMsg;
+    }
+
+    final arg = error.argument?.trim();
+    if (arg != null && arg.isNotEmpty && arg != '{arg}') {
+      return arg;
+    }
+
+    final rendered = error.toString().trim();
+    if (rendered.isNotEmpty && !rendered.contains('{arg}')) {
+      return rendered
+          .replaceAll(' (ERROR RECEIVED FROM SERVER)', '')
+          .replaceAll(' (EXTERNAL ERROR)', '')
+          .trim();
+    }
+
+    return 'Authentication failed. Please check your credentials and try again.';
+  }
+
   Never _mapClerkError(Object error) {
     if (error is ClerkAuthException) throw error;
     if (error is clerk.ClerkError) {
-      final msg = error.message.toLowerCase();
+      final readable = _extractClerkErrorMessage(error);
+      final msg = readable.toLowerCase();
       if (msg.contains('expired')) {
-        throw ClerkAuthException(ClerkAuthErrorCode.expiredOtp, error.message);
+        throw ClerkAuthException(
+          ClerkAuthErrorCode.expiredVerificationCode,
+          readable,
+        );
       }
       if (msg.contains('too many') || msg.contains('rate')) {
-        throw ClerkAuthException(ClerkAuthErrorCode.rateLimited, error.message);
+        throw ClerkAuthException(ClerkAuthErrorCode.rateLimited, readable);
       }
       if (msg.contains('code') || msg.contains('incorrect')) {
-        throw ClerkAuthException(ClerkAuthErrorCode.invalidOtp, error.message);
+        throw ClerkAuthException(
+          ClerkAuthErrorCode.invalidVerificationCode,
+          readable,
+        );
       }
       if (msg.contains('taken') || msg.contains('exists')) {
         throw ClerkAuthException(
-          msg.contains('phone')
-              ? ClerkAuthErrorCode.duplicatePhone
-              : ClerkAuthErrorCode.duplicateEmail,
-          error.message,
+          ClerkAuthErrorCode.duplicateEmail,
+          readable,
         );
       }
-      if (msg.contains('password') || msg.contains('identifier')) {
+      if (msg.contains('password') ||
+          msg.contains('identifier') ||
+          msg.contains("couldn't find your account") ||
+          msg.contains('not found')) {
         throw ClerkAuthException(
           ClerkAuthErrorCode.invalidCredentials,
-          error.message,
+          readable,
         );
       }
-      throw ClerkAuthException(ClerkAuthErrorCode.providerError, error.message);
+      throw ClerkAuthException(ClerkAuthErrorCode.providerError, readable);
     }
     throw ClerkAuthException(
       ClerkAuthErrorCode.providerError,
@@ -338,51 +425,53 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
     required String password,
     String? displayName,
     String? username,
-    String? phoneNumber,
   }) async {
-    final normalizedPhone = phoneNumber != null && phoneNumber.trim().isNotEmpty
-        ? ClerkPhoneValidator.normalizeE164(
-            phoneNumber,
-            defaultCountryCode: Env.defaultPhoneCountryCode,
-          )
-        : null;
-    if (phoneNumber != null &&
-        phoneNumber.trim().isNotEmpty &&
-        normalizedPhone == null) {
-      throw const ClerkAuthException(
-        ClerkAuthErrorCode.invalidPhone,
-        'Phone number must be in valid E.164 format (e.g. +212612345678).',
-      );
-    }
-
+    final cleanEmail = email.trim().toLowerCase();
     final parts = (displayName ?? '').trim().split(RegExp(r'\s+'));
-    final firstName = parts.isNotEmpty && parts.first.isNotEmpty ? parts.first : null;
+    final firstName =
+        parts.isNotEmpty && parts.first.isNotEmpty ? parts.first : null;
     final lastName = parts.length > 1 ? parts.sublist(1).join(' ') : null;
 
     try {
+      // Clear any stale in-progress sign-in/sign-up attempt before starting fresh.
+      if (_auth.isSigningIn ||
+          (_auth.isSigningUp && _auth.signUp?.emailAddress != cleanEmail)) {
+        try {
+          await _auth.resetClient();
+        } catch (_) {}
+      }
+
+      final allowFirst = _auth.env.isEmpty || _auth.env.config.allowsFirstName;
+      final allowLast = _auth.env.isEmpty || _auth.env.config.allowsLastName;
+      final allowUser = _auth.env.isNotEmpty && _auth.env.config.allowsUsername;
+
       await _auth.attemptSignUp(
         strategy: clerk.Strategy.password,
-        emailAddress: email.trim().toLowerCase(),
+        emailAddress: cleanEmail,
         password: password,
         passwordConfirmation: password,
-        firstName: firstName,
-        lastName: lastName,
-        username: username?.trim(),
-        phoneNumber: normalizedPhone,
+        firstName: allowFirst ? firstName : null,
+        lastName: allowLast ? lastName : null,
+        username: allowUser ? username?.trim() : null,
       );
       _syncCachedUser();
       if (_cachedUser != null) return _cachedUser!;
 
-      // Sign-up created pending verification in Clerk (`client.signUp`).
+      // Sign-up created pending email verification in Clerk (`client.signUp`).
+      // Immediately prepare Clerk's 6-digit email verification code so the user
+      // receives the email right away.
+      if (_auth.isSigningUp &&
+          _auth.signUp?.isVerifying(clerk.Strategy.emailCode) != true) {
+        await _auth.attemptSignUp(strategy: clerk.Strategy.emailCode);
+      }
+
       final su = _auth.signUp;
       return ClerkAuthUser(
         clerkUserId: su?.id ?? 'pending_clerk_signup',
         displayName: displayName?.trim(),
         username: username?.trim(),
-        email: email.trim().toLowerCase(),
+        email: cleanEmail,
         emailVerified: false,
-        phoneNumber: normalizedPhone,
-        phoneVerified: false,
         sessionExpiresAt: DateTime.now().toUtc().add(const Duration(hours: 1)),
       );
     } catch (e) {
@@ -395,20 +484,45 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
     required String email,
     required String password,
   }) async {
+    final cleanEmail = email.trim().toLowerCase();
     try {
+      if (_auth.isSigningUp ||
+          (_auth.isSigningIn && _auth.signIn?.identifier != cleanEmail)) {
+        try {
+          await _auth.resetClient();
+        } catch (_) {}
+      }
+
       await _auth.attemptSignIn(
         strategy: clerk.Strategy.password,
-        identifier: email.trim().toLowerCase(),
+        identifier: cleanEmail,
         password: password,
       );
       _syncCachedUser();
-      if (_cachedUser == null) {
-        throw const ClerkAuthException(
-          ClerkAuthErrorCode.invalidCredentials,
-          'Unable to complete Clerk email/password sign-in.',
+      if (_cachedUser != null) return _cachedUser!;
+
+      // Handle Clerk's email verification / second-factor challenge if required.
+      final si = _auth.signIn;
+      if (si != null &&
+          (si.needsFirstFactor || si.needsSecondFactor || si.isTransferable)) {
+        if (si.isTransferable) {
+          await _auth.transfer();
+          _syncCachedUser();
+          if (_cachedUser != null) return _cachedUser!;
+        }
+        return ClerkAuthUser(
+          clerkUserId: si.id,
+          email: cleanEmail,
+          emailVerified: false,
+          sessionExpiresAt:
+              DateTime.now().toUtc().add(const Duration(hours: 1)),
         );
       }
-      return _cachedUser!;
+
+      throw const ClerkAuthException(
+        ClerkAuthErrorCode.invalidCredentials,
+        'Unable to complete Clerk email/password sign-in.',
+      );
     } catch (e) {
       _mapClerkError(e);
     }
@@ -417,8 +531,14 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
   @override
   Future<void> requestEmailVerification({String? email}) async {
     try {
-      if (_auth.isSignedIn && email != null && email.trim().isNotEmpty) {
-        final clean = email.trim().toLowerCase();
+      final clean = email?.trim().toLowerCase();
+      if (_auth.isSigningUp) {
+        if (_auth.signUp?.isVerifying(clerk.Strategy.emailCode) == true) {
+          await _auth.resendCode(clerk.Strategy.emailCode);
+        } else {
+          await _auth.attemptSignUp(strategy: clerk.Strategy.emailCode);
+        }
+      } else if (_auth.isSignedIn && clean != null && clean.isNotEmpty) {
         final existing = _auth.user?.identifierFrom(clean);
         if (existing == null) {
           await _auth.addIdentifyingData(
@@ -426,12 +546,28 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
             clerk.IdentifierType.emailAddress,
           );
         }
-      } else if (_auth.isSigningUp) {
-        await _auth.attemptSignUp(strategy: clerk.Strategy.emailCode);
-      } else if (email != null && email.trim().isNotEmpty) {
+      } else if (_auth.isSigningIn) {
+        if (_auth.signIn?.isVerifying(
+                  clerk.Stage.first,
+                  clerk.Strategy.emailCode,
+                ) ==
+                true ||
+            _auth.signIn?.isVerifying(
+                  clerk.Stage.second,
+                  clerk.Strategy.emailCode,
+                ) ==
+                true) {
+          await _auth.resendCode(clerk.Strategy.emailCode);
+        } else {
+          await _auth.attemptSignIn(
+            strategy: clerk.Strategy.emailCode,
+            identifier: clean,
+          );
+        }
+      } else if (clean != null && clean.isNotEmpty) {
         await _auth.attemptSignIn(
           strategy: clerk.Strategy.emailCode,
-          identifier: email.trim().toLowerCase(),
+          identifier: clean,
         );
       }
     } catch (e) {
@@ -440,7 +576,7 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
   }
 
   @override
-  Future<ClerkAuthUser> verifyEmailOtp({
+  Future<ClerkAuthUser> verifyEmailCode({
     required String code,
     String? email,
   }) async {
@@ -466,7 +602,7 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
       _syncCachedUser();
       if (_cachedUser == null) {
         throw const ClerkAuthException(
-          ClerkAuthErrorCode.invalidOtp,
+          ClerkAuthErrorCode.invalidVerificationCode,
           'Invalid email verification code.',
         );
       }
@@ -492,17 +628,112 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
             _auth.signUp?.isTransferable == true) {
           await _auth.transfer();
         }
-      } else {
-        await _auth.oauthSignIn(
-          strategy: clerk.Strategy.oauthGoogle,
-          redirect: Uri.tryParse(Env.authRedirectUrl),
+        _syncCachedUser();
+        if (_cachedUser != null) return _cachedUser!;
+      }
+
+      final redirectUri = kIsWeb
+          ? Uri.parse('${Uri.base.origin}/')
+          : Uri.parse(Env.authRedirectUrl);
+      await _auth.oauthSignIn(
+        strategy: clerk.Strategy.oauthGoogle,
+        redirect: redirectUri,
+      );
+
+      // Extract Clerk's external Google OAuth redirect URL.
+      final authUrl = _auth.signIn?.verification
+              ?.externalVerificationRedirectUrl ??
+          _auth.signUp?.verifications.values
+              .map((v) => v.externalVerificationRedirectUrl)
+              .whereType<String>()
+              .firstOrNull;
+
+      if (authUrl == null || authUrl.isEmpty) {
+        _syncCachedUser();
+        if (_cachedUser != null) return _cachedUser!;
+        throw const ClerkAuthException(
+          ClerkAuthErrorCode.providerError,
+          'Google OAuth is not enabled on this Clerk instance. Enable Google in Clerk Dashboard → User & Authentication → SSO Connections.',
         );
       }
+
+      if (kIsWeb) {
+        // On Web, navigate the current tab to Clerk's Google OAuth URL; Clerk
+        // redirects back to `Uri.base.origin` where `initialize()` completes sign-in.
+        final launched = await launchUrl(
+          Uri.parse(authUrl),
+          webOnlyWindowName: '_self',
+        );
+        if (!launched) {
+          throw const ClerkAuthException(
+            ClerkAuthErrorCode.providerError,
+            'Could not open Google sign-in redirect.',
+          );
+        }
+        // Keep button in loading state while browser navigates away.
+        await Completer<void>().future.timeout(
+          const Duration(seconds: 15),
+          onTimeout: () {},
+        );
+        throw const ClerkAuthException(
+          ClerkAuthErrorCode.providerError,
+          'Redirecting to Google sign-in…',
+        );
+      }
+
+      // Listen for the deep-link callback (`io.sirtl3b.app://login-callback`)
+      // before opening the external browser / custom tab.
+      final appLinks = AppLinks();
+      final callbackCompleter = Completer<Uri>();
+      final sub = appLinks.uriLinkStream.listen((uri) {
+        if (uri.scheme == redirectUri.scheme && !callbackCompleter.isCompleted) {
+          callbackCompleter.complete(uri);
+        }
+      });
+
+      try {
+        final launched = await launchUrl(
+          Uri.parse(authUrl),
+          mode: LaunchMode.externalApplication,
+        );
+        if (!launched) {
+          throw const ClerkAuthException(
+            ClerkAuthErrorCode.providerError,
+            'Could not open browser for Google sign-in.',
+          );
+        }
+
+        final callbackUri = await callbackCompleter.future.timeout(
+          const Duration(minutes: 3),
+          onTimeout: () => throw const ClerkAuthException(
+            ClerkAuthErrorCode.providerError,
+            'Google sign-in timed out. Please try again.',
+          ),
+        );
+
+        final token = callbackUri.queryParameters['rotating_token_nonce'] ??
+            callbackUri.queryParameters['__clerk_ticket'] ??
+            callbackUri.queryParameters['token'];
+
+        if (token != null && token.isNotEmpty) {
+          await _auth.completeOAuthSignIn(token: token);
+        } else {
+          await _auth.refreshClient();
+        }
+
+        if (_auth.signIn?.isTransferable == true ||
+            _auth.signUp?.isTransferable == true) {
+          await _auth.transfer();
+        }
+      } finally {
+        await sub.cancel();
+      }
+
       _syncCachedUser();
       if (_cachedUser == null) {
         throw const ClerkAuthException(
           ClerkAuthErrorCode.providerError,
-          'Google OAuth redirect initiated in Clerk. Complete authorization in browser.',
+          'Unable to complete Google sign-in with Clerk.',
         );
       }
       return _cachedUser!;
@@ -512,82 +743,44 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
   }
 
   @override
-  Future<void> requestPhoneOtp({required String phoneNumber}) async {
-    final e164 = ClerkPhoneValidator.normalizeE164(
-      phoneNumber,
-      defaultCountryCode: Env.defaultPhoneCountryCode,
-    );
-    if (e164 == null) {
-      throw const ClerkAuthException(
-        ClerkAuthErrorCode.invalidPhone,
-        'Enter a valid phone number in international E.164 format (e.g. +212612345678).',
-      );
-    }
+  bool get returnedFromOAuthRedirect => false;
 
+  @override
+  String? consumeInitialAuthError() => null;
+
+  @override
+  set onBackendStateChanged(VoidCallback? listener) {}
+
+  @override
+  Future<void> requestPasswordReset({required String email}) async {
+    final cleanEmail = email.trim().toLowerCase();
     try {
-      if (_auth.isSignedIn) {
-        // Attach phone number to the existing Clerk identity & trigger Clerk -> Twilio SMS OTP.
-        await _auth.addIdentifyingData(e164, clerk.IdentifierType.phoneNumber);
-      } else if (_auth.isSigningUp) {
-        await _auth.attemptSignUp(
-          strategy: clerk.Strategy.phoneCode,
-          phoneNumber: e164,
-        );
-      } else {
-        await _auth.attemptSignIn(
-          strategy: clerk.Strategy.phoneCode,
-          identifier: e164,
-        );
-      }
+      await _auth.initiatePasswordReset(
+        identifier: cleanEmail,
+        strategy: clerk.Strategy.resetPasswordEmailCode,
+      );
     } catch (e) {
       _mapClerkError(e);
     }
   }
 
   @override
-  Future<ClerkAuthUser> verifyPhoneOtp({
-    required String phoneNumber,
+  Future<ClerkAuthUser> confirmPasswordReset({
     required String code,
+    required String newPassword,
+    String? email,
   }) async {
-    final e164 = ClerkPhoneValidator.normalizeE164(
-      phoneNumber,
-      defaultCountryCode: Env.defaultPhoneCountryCode,
-    );
-    if (e164 == null) {
-      throw const ClerkAuthException(
-        ClerkAuthErrorCode.invalidPhone,
-        'Invalid E.164 phone number.',
-      );
-    }
-
     try {
-      final cleanCode = code.trim();
-      if (_auth.isSignedIn) {
-        final ident = _auth.user?.identifierFrom(e164);
-        if (ident == null) {
-          throw const ClerkAuthException(
-            ClerkAuthErrorCode.invalidPhone,
-            'Phone number was not pending verification on this Clerk user.',
-          );
-        }
-        await _auth.verifyIdentifyingData(ident, cleanCode);
-      } else if (_auth.isSigningUp) {
-        await _auth.attemptSignUp(
-          strategy: clerk.Strategy.phoneCode,
-          code: cleanCode,
-        );
-      } else {
-        await _auth.attemptSignIn(
-          strategy: clerk.Strategy.phoneCode,
-          identifier: e164,
-          code: cleanCode,
-        );
-      }
+      await _auth.attemptSignIn(
+        strategy: clerk.Strategy.resetPasswordEmailCode,
+        code: code.trim(),
+        password: newPassword,
+      );
       _syncCachedUser();
       if (_cachedUser == null) {
         throw const ClerkAuthException(
-          ClerkAuthErrorCode.invalidOtp,
-          'Phone verification code was rejected by Clerk.',
+          ClerkAuthErrorCode.invalidVerificationCode,
+          'Could not complete password reset. Check your code and new password.',
         );
       }
       return _cachedUser!;
@@ -630,10 +823,6 @@ class _MockStoredAccount {
     this.password,
     this.emailVerified = false,
     this.emailVerifiedAt,
-    this.phoneNumber,
-    this.phoneVerified = false,
-    this.phoneVerifiedAt,
-    this.avatarUrl,
   });
 
   final String clerkUserId;
@@ -643,36 +832,32 @@ class _MockStoredAccount {
   String? password;
   bool emailVerified;
   DateTime? emailVerifiedAt;
-  String? phoneNumber;
-  bool phoneVerified;
-  DateTime? phoneVerifiedAt;
   String? avatarUrl;
 }
 
-class _MockOtpChallenge {
-  _MockOtpChallenge({
+class _MockEmailChallenge {
+  _MockEmailChallenge({
     required this.target,
     required this.code,
     required this.issuedAt,
     required this.expiresAt,
-    this.attempts = 0,
   });
 
   final String target;
   final String code;
   final DateTime issuedAt;
   final DateTime expiresAt;
-  int attempts;
+  int attempts = 0;
   bool consumed = false;
 }
 
 /// Deterministic in-memory Clerk simulator for automated tests and local offline preview.
-/// Never sends real SMS messages; enforces all Clerk + SIR TL3B security invariants.
+/// Enforces all Clerk Email/Password, Google OAuth, and Email Verification invariants.
 class MockClerkAuthBackend implements ClerkAuthBackend {
   MockClerkAuthBackend({
     DateTime Function()? clock,
-    this.testOtpCode = '482913',
-    this.otpTtl = const Duration(minutes: 5),
+    this.testEmailCode = '482913',
+    this.verificationCodeTtl = const Duration(minutes: 5),
     this.resendCooldown = const Duration(seconds: 60),
     this.maxResendsPerHour = 5,
     this.maxVerifyAttempts = 5,
@@ -680,8 +865,8 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
   }) : _clock = clock ?? (() => DateTime.now().toUtc());
 
   final DateTime Function() _clock;
-  final String testOtpCode;
-  final Duration otpTtl;
+  final String testEmailCode;
+  final Duration verificationCodeTtl;
   final Duration resendCooldown;
   final int maxResendsPerHour;
   final int maxVerifyAttempts;
@@ -689,7 +874,7 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
 
   int _seq = 1000;
   final Map<String, _MockStoredAccount> _accountsById = {};
-  final Map<String, _MockOtpChallenge> _challenges = {};
+  final Map<String, _MockEmailChallenge> _challenges = {};
   final Map<String, List<DateTime>> _sendHistory = {};
 
   String? _activeClerkUserId;
@@ -717,9 +902,6 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
         email: a.email,
         emailVerified: a.emailVerified,
         emailVerifiedAt: a.emailVerifiedAt,
-        phoneNumber: a.phoneNumber,
-        phoneVerified: a.phoneVerified,
-        phoneVerifiedAt: a.phoneVerifiedAt,
         avatarUrl: a.avatarUrl,
         sessionExpiresAt: exp,
       );
@@ -742,7 +924,7 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
         final left = (resendCooldown - elapsed).inSeconds.clamp(1, 3600);
         throw ClerkAuthException(
           ClerkAuthErrorCode.rateLimited,
-          'Please wait $left seconds before requesting another verification code.',
+          'Please wait $left seconds before requesting another email verification code.',
           retryAfterSeconds: left,
         );
       }
@@ -751,7 +933,7 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
     if (history.length >= maxResendsPerHour) {
       throw const ClerkAuthException(
         ClerkAuthErrorCode.rateLimited,
-        'Maximum OTP resend limit reached for this hour. Try again later.',
+        'Maximum email verification resend limit reached for this hour. Try again later.',
       );
     }
 
@@ -762,11 +944,11 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
   void _issueChallenge(String key) {
     _checkRateLimit(key);
     final now = _clock();
-    _challenges[key] = _MockOtpChallenge(
+    _challenges[key] = _MockEmailChallenge(
       target: key,
-      code: testOtpCode,
+      code: testEmailCode,
       issuedAt: now,
-      expiresAt: now.add(otpTtl),
+      expiresAt: now.add(verificationCodeTtl),
     );
   }
 
@@ -774,51 +956,43 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
     final ch = _challenges[key];
     if (ch == null || ch.consumed) {
       throw const ClerkAuthException(
-        ClerkAuthErrorCode.invalidOtp,
-        'No active verification code found. Request a new code.',
+        ClerkAuthErrorCode.invalidVerificationCode,
+        'No active email verification code found. Request a new code.',
       );
     }
     if (!_clock().isBefore(ch.expiresAt)) {
       throw const ClerkAuthException(
-        ClerkAuthErrorCode.expiredOtp,
-        'Verification code has expired. Request a new code.',
+        ClerkAuthErrorCode.expiredVerificationCode,
+        'Email verification code has expired. Request a new code.',
       );
     }
     if (ch.attempts >= maxVerifyAttempts) {
       throw const ClerkAuthException(
-        ClerkAuthErrorCode.otpLocked,
-        'Too many incorrect attempts. Request a fresh verification code.',
+        ClerkAuthErrorCode.verificationLocked,
+        'Too many incorrect attempts. Request a fresh email verification code.',
         attemptsRemaining: 0,
       );
     }
 
     ch.attempts += 1;
     if (submittedCode.trim() != ch.code) {
-      final remaining = (maxVerifyAttempts - ch.attempts).clamp(0, maxVerifyAttempts);
+      final remaining =
+          (maxVerifyAttempts - ch.attempts).clamp(0, maxVerifyAttempts);
       if (remaining == 0) {
         throw const ClerkAuthException(
-          ClerkAuthErrorCode.otpLocked,
-          'Too many incorrect attempts. Verification code is now locked.',
+          ClerkAuthErrorCode.verificationLocked,
+          'Too many incorrect attempts. Email verification code is now locked.',
           attemptsRemaining: 0,
         );
       }
       throw ClerkAuthException(
-        ClerkAuthErrorCode.invalidOtp,
-        'Invalid verification code ($remaining attempts remaining).',
+        ClerkAuthErrorCode.invalidVerificationCode,
+        'Invalid email verification code ($remaining attempts remaining).',
         attemptsRemaining: remaining,
       );
     }
 
     ch.consumed = true;
-  }
-
-  bool _isVerifiedPhoneTakenByOther(String e164, {String? exceptClerkId}) {
-    return _accountsById.values.any(
-      (a) =>
-          a.phoneVerified &&
-          a.phoneNumber == e164 &&
-          a.clerkUserId != exceptClerkId,
-    );
   }
 
   bool _isVerifiedEmailTakenByOther(String email, {String? exceptClerkId}) {
@@ -836,7 +1010,6 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
     required String password,
     String? displayName,
     String? username,
-    String? phoneNumber,
   }) async {
     final cleanEmail = email.trim().toLowerCase();
     if (!_emailRe.hasMatch(cleanEmail)) {
@@ -853,31 +1026,12 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
     }
 
     // Prevent duplicate verified email registration; NEVER auto-merge unverified accounts!
-    if (_accountsById.values.any((a) => a.email == cleanEmail && a.emailVerified)) {
+    if (_accountsById.values
+        .any((a) => a.email == cleanEmail && a.emailVerified)) {
       throw const ClerkAuthException(
         ClerkAuthErrorCode.duplicateEmail,
         'An account with this verified email already exists.',
       );
-    }
-
-    String? normalizedPhone;
-    if (phoneNumber != null && phoneNumber.trim().isNotEmpty) {
-      normalizedPhone = ClerkPhoneValidator.normalizeE164(
-        phoneNumber,
-        defaultCountryCode: Env.defaultPhoneCountryCode,
-      );
-      if (normalizedPhone == null) {
-        throw const ClerkAuthException(
-          ClerkAuthErrorCode.invalidPhone,
-          'Phone number must be valid E.164 format (e.g. +212612345678).',
-        );
-      }
-      if (_isVerifiedPhoneTakenByOther(normalizedPhone)) {
-        throw const ClerkAuthException(
-          ClerkAuthErrorCode.duplicatePhone,
-          'This phone number is already verified on another account.',
-        );
-      }
     }
 
     final id = 'user_clerk_${++_seq}';
@@ -890,8 +1044,6 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
       email: cleanEmail,
       password: password,
       emailVerified: false,
-      phoneNumber: normalizedPhone,
-      phoneVerified: false,
     );
     _accountsById[id] = account;
 
@@ -937,7 +1089,7 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
   }
 
   @override
-  Future<ClerkAuthUser> verifyEmailOtp({
+  Future<ClerkAuthUser> verifyEmailCode({
     required String code,
     String? email,
   }) async {
@@ -987,6 +1139,77 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
   }
 
   @override
+  bool get returnedFromOAuthRedirect => false;
+
+  @override
+  String? consumeInitialAuthError() => null;
+
+  @override
+  set onBackendStateChanged(VoidCallback? listener) {}
+
+  @override
+  Future<void> requestPasswordReset({required String email}) async {
+    final cleanEmail = email.trim().toLowerCase();
+    if (!_emailRe.hasMatch(cleanEmail)) {
+      throw const ClerkAuthException(
+        ClerkAuthErrorCode.invalidEmail,
+        'Enter a valid email address.',
+      );
+    }
+    final acc =
+        _accountsById.values.where((a) => a.email == cleanEmail).firstOrNull;
+    if (acc == null) {
+      throw const ClerkAuthException(
+        ClerkAuthErrorCode.invalidCredentials,
+        "Couldn't find your account.",
+      );
+    }
+    _issueChallenge('reset:$cleanEmail');
+  }
+
+  @override
+  Future<ClerkAuthUser> confirmPasswordReset({
+    required String code,
+    required String newPassword,
+    String? email,
+  }) async {
+    final cleanEmail =
+        (email?.trim().toLowerCase() ?? currentUser?.email ?? '').trim();
+    if (cleanEmail.isEmpty) {
+      throw const ClerkAuthException(
+        ClerkAuthErrorCode.invalidEmail,
+        'Enter the email address for password recovery.',
+      );
+    }
+    if (newPassword.length < 8) {
+      throw const ClerkAuthException(
+        ClerkAuthErrorCode.weakPassword,
+        'Password must be at least 8 characters.',
+      );
+    }
+    _validateChallenge('reset:$cleanEmail', code);
+
+    final acc =
+        _accountsById.values.where((a) => a.email == cleanEmail).firstOrNull;
+    if (acc == null) {
+      throw const ClerkAuthException(
+        ClerkAuthErrorCode.invalidCredentials,
+        "Couldn't find your account.",
+      );
+    }
+
+    final now = _clock();
+    acc.password = newPassword;
+    acc.emailVerified = true;
+    acc.emailVerifiedAt ??= now;
+
+    final exp = now.add(sessionTtl);
+    _activeClerkUserId = acc.clerkUserId;
+    _sessionExpiresAt = exp;
+    return _toUser(acc, exp);
+  }
+
+  @override
   Future<ClerkAuthUser> signInWithGoogle({
     String? idToken,
     String? mockEmail,
@@ -1020,97 +1243,6 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
   }
 
   @override
-  Future<void> requestPhoneOtp({required String phoneNumber}) async {
-    final e164 = ClerkPhoneValidator.normalizeE164(
-      phoneNumber,
-      defaultCountryCode: Env.defaultPhoneCountryCode,
-    );
-    if (e164 == null) {
-      throw const ClerkAuthException(
-        ClerkAuthErrorCode.invalidPhone,
-        'Phone number must be valid E.164 format (e.g. +212612345678).',
-      );
-    }
-
-    // If attaching to an already signed-in Clerk identity, forbid claiming another user's verified phone.
-    if (_activeClerkUserId != null &&
-        _isVerifiedPhoneTakenByOther(e164, exceptClerkId: _activeClerkUserId)) {
-      throw const ClerkAuthException(
-        ClerkAuthErrorCode.duplicatePhone,
-        'This phone number already belongs to another verified account.',
-      );
-    }
-
-    _issueChallenge('phone:$e164');
-  }
-
-  @override
-  Future<ClerkAuthUser> verifyPhoneOtp({
-    required String phoneNumber,
-    required String code,
-  }) async {
-    final e164 = ClerkPhoneValidator.normalizeE164(
-      phoneNumber,
-      defaultCountryCode: Env.defaultPhoneCountryCode,
-    );
-    if (e164 == null) {
-      throw const ClerkAuthException(
-        ClerkAuthErrorCode.invalidPhone,
-        'Invalid E.164 phone number.',
-      );
-    }
-
-    _validateChallenge('phone:$e164', code);
-
-    final now = _clock();
-    final activeId = _activeClerkUserId;
-
-    if (activeId != null &&
-        _sessionExpiresAt != null &&
-        now.isBefore(_sessionExpiresAt!) &&
-        _accountsById.containsKey(activeId)) {
-      // Attach verified phone number to the SAME authenticated Clerk identity!
-      if (_isVerifiedPhoneTakenByOther(e164, exceptClerkId: activeId)) {
-        throw const ClerkAuthException(
-          ClerkAuthErrorCode.duplicatePhone,
-          'This phone number already belongs to another verified account.',
-        );
-      }
-      final acc = _accountsById[activeId]!;
-      acc.phoneNumber = e164;
-      acc.phoneVerified = true;
-      acc.phoneVerifiedAt ??= now;
-
-      final exp = now.add(sessionTtl);
-      _sessionExpiresAt = exp;
-      return _toUser(acc, exp);
-    }
-
-    // Standalone phone sign-in/registration: match ONLY an account where this phone is already verified!
-    // Never auto-merge into an account that merely typed an unverified phone number earlier.
-    var acc = _accountsById.values
-        .where((a) => a.phoneNumber == e164 && a.phoneVerified)
-        .firstOrNull;
-
-    if (acc == null) {
-      final id = 'user_clerk_phone_${++_seq}';
-      acc = _MockStoredAccount(
-        clerkUserId: id,
-        displayName: 'Player ${e164.substring(e164.length - 4)}',
-        phoneNumber: e164,
-        phoneVerified: true,
-        phoneVerifiedAt: now,
-      );
-      _accountsById[id] = acc;
-    }
-
-    final exp = now.add(sessionTtl);
-    _activeClerkUserId = acc.clerkUserId;
-    _sessionExpiresAt = exp;
-    return _toUser(acc, exp);
-  }
-
-  @override
   Future<String?> getSessionToken() async {
     final user = currentUser;
     if (user == null) {
@@ -1122,13 +1254,13 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
       return null;
     }
 
-    String b64Url(Map<String, dynamic> map) => base64Url
-        .encode(utf8.encode(jsonEncode(map)))
-        .replaceAll('=', '');
+    String b64Url(Map<String, dynamic> map) =>
+        base64Url.encode(utf8.encode(jsonEncode(map))).replaceAll('=', '');
 
     final iat = (_clock().millisecondsSinceEpoch / 1000).floor();
     final exp = (user.sessionExpiresAt.millisecondsSinceEpoch / 1000).floor();
-    final header = b64Url({'alg': 'RS256', 'typ': 'JWT', 'kid': 'mock_clerk_kid'});
+    final header =
+        b64Url({'alg': 'RS256', 'typ': 'JWT', 'kid': 'mock_clerk_kid'});
     final payload = b64Url({
       'sub': user.clerkUserId,
       'role': 'authenticated',
@@ -1137,7 +1269,6 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
       'nbf': iat - 5,
       'exp': exp,
       'email_verified': user.emailVerified,
-      'phone_verified': user.phoneVerified,
     });
     return '$header.$payload.mock_signature';
   }
@@ -1159,9 +1290,14 @@ class ClerkAuthService extends ChangeNotifier {
     this.onAuthenticatedSync,
     this.onBeforeSignOut,
   }) : _backend = backend ??
-            (Env.hasClerkConfig && !Env.useMockData
-                ? LiveClerkSdkBackend(publishableKey: Env.clerkPublishableKey)
-                : MockClerkAuthBackend());
+            (Env.hasClerkConfig && Env.appEnv != 'test'
+                ? createPlatformLiveClerkBackend(
+                    publishableKey: Env.clerkPublishableKey,
+                    frontendApiDomain: Env.clerkFrontendApiDomain,
+                  )
+                : MockClerkAuthBackend()) {
+    _backend.onBackendStateChanged = _handleBackendStatePush;
+  }
 
   final ClerkAuthBackend _backend;
   Future<void> Function(ClerkAuthUser user)? onAuthenticatedSync;
@@ -1170,18 +1306,27 @@ class ClerkAuthService extends ChangeNotifier {
   bool _initialized = false;
   bool get isInitialized => _initialized;
 
-  bool get isLiveClerkConfigured => _backend is LiveClerkSdkBackend;
+  bool get isLiveClerkConfigured => _backend is! MockClerkAuthBackend;
+  bool get returnedFromOAuthRedirect => _backend.returnedFromOAuthRedirect;
+  String? consumeInitialAuthError() => _backend.consumeInitialAuthError();
 
   ClerkAuthUser? get user => _backend.currentUser;
   bool get isSignedIn => user != null;
 
-  /// True ONLY when signed in to Clerk AND at least one contact method (email OR phone) is verified.
+  void _handleBackendStatePush() {
+    final u = _backend.currentUser;
+    if (u != null) {
+      unawaited(onAuthenticatedSync?.call(u));
+    }
+    notifyListeners();
+  }
+
+  /// True ONLY when signed in to Clerk AND the user's email address is verified.
   bool get canAccessProtectedApp {
     final u = user;
     if (u == null) return false;
     return ClerkAccessPolicy.canAccessProtectedApp(
       emailVerified: u.emailVerified,
-      phoneVerified: u.phoneVerified,
     );
   }
 
@@ -1203,14 +1348,12 @@ class ClerkAuthService extends ChangeNotifier {
     required String password,
     String? displayName,
     String? username,
-    String? phoneNumber,
   }) async {
     final u = await _backend.registerWithEmailPassword(
       email: email,
       password: password,
       displayName: displayName,
       username: username,
-      phoneNumber: phoneNumber,
     );
     await onAuthenticatedSync?.call(u);
     notifyListeners();
@@ -1235,11 +1378,31 @@ class ClerkAuthService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<ClerkAuthUser> verifyEmailOtp({
+  Future<ClerkAuthUser> verifyEmailCode({
     required String code,
     String? email,
   }) async {
-    final u = await _backend.verifyEmailOtp(code: code, email: email);
+    final u = await _backend.verifyEmailCode(code: code, email: email);
+    await onAuthenticatedSync?.call(u);
+    notifyListeners();
+    return u;
+  }
+
+  Future<void> requestPasswordReset({required String email}) async {
+    await _backend.requestPasswordReset(email: email);
+    notifyListeners();
+  }
+
+  Future<ClerkAuthUser> confirmPasswordReset({
+    required String code,
+    required String newPassword,
+    String? email,
+  }) async {
+    final u = await _backend.confirmPasswordReset(
+      code: code,
+      newPassword: newPassword,
+      email: email,
+    );
     await onAuthenticatedSync?.call(u);
     notifyListeners();
     return u;
@@ -1260,24 +1423,6 @@ class ClerkAuthService extends ChangeNotifier {
     return u;
   }
 
-  Future<void> requestPhoneOtp({required String phoneNumber}) async {
-    await _backend.requestPhoneOtp(phoneNumber: phoneNumber);
-    notifyListeners();
-  }
-
-  Future<ClerkAuthUser> verifyPhoneOtp({
-    required String phoneNumber,
-    required String code,
-  }) async {
-    final u = await _backend.verifyPhoneOtp(
-      phoneNumber: phoneNumber,
-      code: code,
-    );
-    await onAuthenticatedSync?.call(u);
-    notifyListeners();
-    return u;
-  }
-
   /// Returns a non-expired Clerk session JWT for Supabase Third-Party Auth & Edge Functions.
   Future<String?> getSessionToken() async {
     final prev = _backend.currentUser;
@@ -1288,7 +1433,7 @@ class ClerkAuthService extends ChangeNotifier {
     return token;
   }
 
-  /// Asserts that the current session is active and satisfies the 2x2 verification policy.
+  /// Asserts that the current session is active and satisfies the email verification policy.
   ClerkAuthUser requireVerifiedAccess() {
     final u = user;
     if (u == null) {
@@ -1300,7 +1445,7 @@ class ClerkAuthService extends ChangeNotifier {
     if (!u.canAccessApp) {
       throw const ClerkAuthException(
         ClerkAuthErrorCode.verificationRequired,
-        'Please verify either your email address or your phone number to access SIR TL3B.',
+        'Please verify your email address to access SIR TL3B.',
       );
     }
     return u;

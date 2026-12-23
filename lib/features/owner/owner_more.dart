@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:math';
 import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
@@ -178,6 +181,15 @@ class MoreTab extends StatelessWidget {
                     onTap: () => nav.push('staff'),
                   ),
                   ListRow(
+                    icon: LucideIcons.phoneCall,
+                    title: 'Call settings',
+                    subtitle: s.tenantCallSettings.mode ==
+                            CallDelegationMode.ownerAndStaff
+                        ? 'Owner + ${s.tenantCallSettings.authorizedMemberIds.length} authorized staff'
+                        : 'Owner only (default)',
+                    onTap: () => nav.push('callSettings'),
+                  ),
+                  ListRow(
                     icon: LucideIcons.chartColumn,
                     title: 'Revenue & analytics',
                     onTap: () => nav.push('analytics'),
@@ -249,6 +261,11 @@ class StaffManagementScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = context.watch<AppStore>();
     final seats = planById(s.plan.id).staff;
+    final usedSeats = s.usedStaffSeats;
+    final atLimit = seats < 90 && usedSeats >= seats;
+    final owners = s.staff.where((m) => m.isOwner).toList();
+    final staffMembers = s.staff.where((m) => !m.isOwner).toList();
+    final pendingInvites = s.pendingInvitations;
 
     return Screen(
       animate: ScreenAnimation.pushIn,
@@ -256,118 +273,320 @@ class StaffManagementScreen extends StatelessWidget {
         TopBar(
           title: const Text('Staff & roles'),
           subtitle:
-              '${s.staff.length} of ${seats > 90 ? 'unlimited' : seats} seats used',
+              '$usedSeats of ${seats > 90 ? 'unlimited' : seats} staff seats used',
           onBack: nav.pop,
           right: PgButton(
             size: PgButtonSize.sm,
             icon: LucideIcons.userPlus,
-            onPressed: () => _openInvite(context, s),
+            onPressed: atLimit
+                ? () {
+                    s.toast(
+                      'Staff seat limit reached ($usedSeats/$seats). Upgrade plan to add more.',
+                      ToastTone.error,
+                    );
+                    nav.push('subscription');
+                  }
+                : () => _openInvite(context, s),
             child: const Text('Invite'),
           ),
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              PgProgress(value: (s.staff.length / min(seats, 10)) * 100),
-              const SizedBox(height: 12),
-              for (final m in s.staff) ...[
+              PgProgress(
+                value: seats > 90
+                    ? 0
+                    : ((usedSeats / max(1, seats)) * 100).clamp(0, 100),
+              ),
+              if (atLimit) ...[
+                const SizedBox(height: 10),
                 PgCard(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: GestureDetector(
-                              onTap: () => _openEdit(context, s, m),
-                              child: Row(
-                                children: [
-                                  Avatar(name: m.name, size: 44),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          m.name,
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w600,
-                                            color: AppColors.fg,
-                                          ),
-                                        ),
-                                        Text(
-                                          '${m.role.label} · ${m.phone}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 12,
-                                            color: AppColors.muted,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          Toggle(
-                            on: m.status == StaffStatus.active,
-                            label: 'Active',
-                            onChanged: (v) {
-                              s.saveStaff(m.copyWith(
-                                status: v
-                                    ? StaffStatus.active
-                                    : StaffStatus.inactive,
-                              ));
-                              s.toast(
-                                '${m.name.split(' ').first} ${v ? 'activated' : 'deactivated'}',
-                                ToastTone.info,
-                              );
-                            },
-                          ),
-                        ],
+                      const Icon(
+                        LucideIcons.triangleAlert,
+                        size: 16,
+                        color: AppColors.warn,
                       ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: [
-                                StatusBadge(status: m.status.name),
-                                for (final k in PermKey.values
-                                    .where((k) => m.permissions[k] == true)
-                                    .take(3))
-                                  Tag(
-                                    child: Text(
-                                      permLabels[k]!.split(' ').first,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                          GestureDetector(
-                            onTap: () => _openEdit(context, s, m),
-                            child: const Text(
-                              'Permissions',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                                color: AppColors.lime,
-                              ),
-                            ),
-                          ),
-                        ],
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text(
+                          'All staff seats on your plan are used. Upgrade to invite more team members.',
+                          style: TextStyle(fontSize: 12, color: AppColors.fg),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      PgButton(
+                        size: PgButtonSize.sm,
+                        variant: PgButtonVariant.secondary,
+                        onPressed: () => nav.push('subscription'),
+                        child: const Text('Upgrade'),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 12),
               ],
+              if (owners.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                const Text(
+                  'WORKSPACE OWNER',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.4,
+                    color: AppColors.muted,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                for (final owner in owners) ...[
+                  PgCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      children: [
+                        Avatar(
+                          name: owner.name,
+                          size: 42,
+                          tone: AvatarTone.lime,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                owner.name,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.fg,
+                                ),
+                              ),
+                              Text(
+                                owner.email.isNotEmpty
+                                    ? 'Owner · ${owner.email}'
+                                    : 'Owner · Full tenant & billing access',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Tag(
+                          tone: TagTone.lime,
+                          child: Text('Owner'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ],
+              const SizedBox(height: 14),
+              const Text(
+                'STAFF MEMBERS',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1.4,
+                  color: AppColors.muted,
+                ),
+              ),
+              const SizedBox(height: 8),
+              if (staffMembers.isEmpty)
+                const PgCard(
+                  padding: EdgeInsets.all(16),
+                  child: EmptyState(
+                    icon: LucideIcons.users,
+                    title: 'No staff members yet',
+                    body:
+                        'Invite a Manager, Receptionist, or Groundskeeper by email. They create their own secure Clerk account.',
+                  ),
+                )
+              else
+                for (final m in staffMembers) ...[
+                  PgCard(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: GestureDetector(
+                                onTap: () => _openEdit(context, s, m),
+                                child: Row(
+                                  children: [
+                                    Avatar(name: m.name, size: 42),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            m.name,
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w600,
+                                              color: AppColors.fg,
+                                            ),
+                                          ),
+                                          Text(
+                                            m.email.isNotEmpty
+                                                ? '${m.role.label} · ${m.email}'
+                                                : m.role.label,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              color: AppColors.muted,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            PgIconButton(
+                              icon: LucideIcons.userMinus,
+                              label: 'Remove staff',
+                              onPressed: () => showPgDialog(
+                                context: context,
+                                title: 'Remove ${m.name}?',
+                                body:
+                                    'They will immediately lose access to this tenant’s Staff Space.',
+                                confirmLabel: 'Remove',
+                                tone: PgButtonVariant.danger,
+                                onConfirm: () =>
+                                    unawaited(s.revokeStaffMember(m.id)),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  StatusBadge(status: m.status.name),
+                                  if (m.customOverrides.isNotEmpty)
+                                    const Tag(
+                                      tone: TagTone.lime,
+                                      child: Text('Customized'),
+                                    ),
+                                  for (final k in PermKey.values
+                                      .where((k) => m.permissions[k] == true)
+                                      .take(3))
+                                    Tag(
+                                      child: Text(
+                                        permLabels[k]!.split(' ').first,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            GestureDetector(
+                              onTap: () => _openEdit(context, s, m),
+                              child: const Text(
+                                'Permissions',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.lime,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+              if (pendingInvites.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                const Text(
+                  'PENDING INVITATIONS',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.4,
+                    color: AppColors.muted,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                for (final inv in pendingInvites) ...[
+                  PgCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: AppColors.surface,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: AppColors.line),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Icon(
+                            LucideIcons.mail,
+                            size: 17,
+                            color: AppColors.lime,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                inv.email,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.fg,
+                                ),
+                              ),
+                              Text(
+                                '${inv.role.label} · Pending email verification',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        PgButton(
+                          size: PgButtonSize.sm,
+                          variant: PgButtonVariant.danger,
+                          onPressed: () =>
+                              unawaited(s.revokeStaffInvitation(inv.id)),
+                          child: const Text('Revoke'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ],
+              const SizedBox(height: 14),
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
@@ -381,9 +600,9 @@ class StaffManagementScreen extends StatelessWidget {
                     SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        'Staff never see your subscription or billing. Revenue is hidden unless you grant it.',
+                        'Owner-only actions (subscription, billing, ownership transfer) can never be granted to staff. Staff create their own Clerk password.',
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 12.5,
                           color: AppColors.muted,
                         ),
                       ),
@@ -399,181 +618,392 @@ class StaffManagementScreen extends StatelessWidget {
   }
 
   void _openEdit(BuildContext context, AppStore s, StaffMember initial) {
+    if (initial.isOwner) return;
     var edit = initial;
+    var saving = false;
     showPgSheet(
       context: context,
       title: initial.name,
       builder: (sheetCtx) => StatefulBuilder(
-        builder: (_, setSt) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'Role',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: AppColors.fg,
+        builder: (_, setSt) {
+          final defaults = defaultPermissionsForStaffRole(edit.role);
+          final hasCustom = PermKey.values.any(
+            (k) => (edit.permissions[k] ?? false) != (defaults[k] ?? false),
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Staff Role (sets default permissions)',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.fg,
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final r in StaffRole.values)
-                  PgChip(
-                    active: edit.role == r,
-                    onTap: () => setSt(() => edit = edit.copyWith(role: r)),
-                    child: Text(r.label),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final r in StaffRole.values)
+                    PgChip(
+                      active: edit.role == r,
+                      onTap: () => setSt(() {
+                        edit = edit.copyWith(
+                          role: r,
+                          permissions: Map<PermKey, bool>.from(
+                            defaultPermissionsForStaffRole(r),
+                          ),
+                          customOverrides: const {},
+                        );
+                      }),
+                      child: Text(r.label),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Effective permissions',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.fg,
+                    ),
                   ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            const Text(
-              'Permissions',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: AppColors.fg,
-              ),
-            ),
-            const SizedBox(height: 4),
-            for (final k in PermKey.values)
-              Container(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                decoration: k != PermKey.values.last
-                    ? const BoxDecoration(
-                        border: Border(
-                          bottom: BorderSide(color: AppColors.line),
-                        ),
-                      )
-                    : null,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text.rich(
-                        TextSpan(
-                          children: [
-                            TextSpan(
-                              text: permLabels[k]!,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                color: AppColors.fg,
-                              ),
-                            ),
-                            if (k == PermKey.revenue || k == PermKey.settings)
-                              const TextSpan(
-                                text: '  Sensitive',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: AppColors.warn,
-                                ),
-                              ),
-                          ],
+                  if (hasCustom)
+                    GestureDetector(
+                      onTap: () => setSt(() {
+                        edit = edit.copyWith(
+                          permissions: Map<PermKey, bool>.from(defaults),
+                          customOverrides: const {},
+                        );
+                      }),
+                      child: const Text(
+                        'Reset to defaults',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.lime,
                         ),
                       ),
                     ),
-                    Toggle(
-                      on: edit.permissions[k] ?? false,
-                      onChanged: (v) => setSt(() {
-                        final next = Map<PermKey, bool>.from(edit.permissions)
-                          ..[k] = v;
-                        edit = edit.copyWith(permissions: next);
-                      }),
+                ],
+              ),
+              const SizedBox(height: 6),
+              for (final k in PermKey.values)
+                () {
+                  final currentVal = edit.permissions[k] ?? false;
+                  final defaultVal = defaults[k] ?? false;
+                  final isCustomized = currentVal != defaultVal;
+                  return Container(
+                    padding: const EdgeInsets.symmetric(vertical: 11),
+                    decoration: k != PermKey.values.last
+                        ? const BoxDecoration(
+                            border: Border(
+                              bottom: BorderSide(color: AppColors.line),
+                            ),
+                          )
+                        : null,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                permLabels[k]!,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  color: AppColors.fg,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Row(
+                                children: [
+                                  Tag(
+                                    tone: isCustomized
+                                        ? TagTone.lime
+                                        : TagTone.normal,
+                                    child: Text(
+                                      isCustomized
+                                          ? 'Customized'
+                                          : 'Role default',
+                                    ),
+                                  ),
+                                  if (k == PermKey.revenue ||
+                                      k == PermKey.settings) ...[
+                                    const SizedBox(width: 6),
+                                    const Text(
+                                      'Sensitive',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: AppColors.warn,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        Toggle(
+                          on: currentVal,
+                          onChanged: (v) => setSt(() {
+                            final next =
+                                Map<PermKey, bool>.from(edit.permissions)
+                                  ..[k] = v;
+                            edit = edit.copyWith(permissions: next);
+                          }),
+                        ),
+                      ],
+                    ),
+                  );
+                }(),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.line),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(LucideIcons.shieldAlert,
+                        size: 15, color: AppColors.muted),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Subscription, billing & ownership transfer are locked to Owner only.',
+                        style: TextStyle(fontSize: 11.5, color: AppColors.muted),
+                      ),
                     ),
                   ],
                 ),
               ),
-            const SizedBox(height: 12),
-            PgButton(
-              full: true,
-              onPressed: () {
-                s.saveStaff(edit);
-                Navigator.of(sheetCtx).pop();
-                s.toast('Permissions updated');
-              },
-              child: const Text('Save permissions'),
-            ),
-          ],
-        ),
+              const SizedBox(height: 14),
+              PgButton(
+                full: true,
+                loading: saving,
+                onPressed: saving
+                    ? null
+                    : () async {
+                        setSt(() => saving = true);
+                        try {
+                          await s.updateStaffMemberPermissions(edit);
+                          if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+                        } catch (e) {
+                          s.toast(
+                            e.toString().replaceFirst('Exception: ', ''),
+                            ToastTone.error,
+                          );
+                          setSt(() => saving = false);
+                        }
+                      },
+                child: const Text('Save permissions'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
   void _openInvite(BuildContext context, AppStore s) {
-    var name = '';
-    var phone = '+212 6 ';
+    var email = '';
     var role = StaffRole.receptionist;
+    var submitting = false;
+    String? error;
     showPgSheet(
       context: context,
-      title: 'Invite team member',
+      title: 'Invite staff by email',
       builder: (sheetCtx) => StatefulBuilder(
-        builder: (_, setSt) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Field(
-              label: 'Full name',
-              icon: LucideIcons.user,
-              value: name,
-              onChanged: (v) => setSt(() => name = v),
-            ),
-            const SizedBox(height: 12),
-            Field(
-              label: 'Mobile',
-              icon: LucideIcons.phone,
-              value: phone,
-              onChanged: (v) => setSt(() => phone = v),
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'Role',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: AppColors.fg,
+        builder: (_, setSt) {
+          final defaults = defaultPermissionsForStaffRole(role);
+          final enabledLabels = PermKey.values
+              .where((k) => defaults[k] == true)
+              .map((k) => permLabels[k]!)
+              .toList();
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Invite an existing user or new team member by email. They will sign in or create their own Clerk account and explicitly accept.',
+                style: TextStyle(fontSize: 12.5, color: AppColors.muted),
+              ),
+              const SizedBox(height: 14),
+              Field(
+                label: 'Staff email address',
+                icon: LucideIcons.mail,
+                keyboardType: TextInputType.emailAddress,
+                placeholder: 'staff@venue.ma',
+                value: email,
+                onChanged: (v) => setSt(() => email = v),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'Staff role (Owner cannot be invited as staff)',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.fg,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final r in StaffRole.values)
+                    PgChip(
+                      active: role == r,
+                      onTap: () => setSt(() => role = r),
+                      child: Text(r.label),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.line),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${role.label} default access:',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    for (final lbl in enabledLabels)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 3),
+                        child: Text(
+                          '• $lbl',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (error != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  error!,
+                  style: const TextStyle(fontSize: 12, color: AppColors.bad),
+                ),
+              ],
+              const SizedBox(height: 16),
+              PgButton(
+                full: true,
+                loading: submitting,
+                onPressed: submitting || !email.contains('@')
+                    ? null
+                    : () async {
+                        setSt(() {
+                          submitting = true;
+                          error = null;
+                        });
+                        try {
+                          final origin = kIsWeb ? Uri.base.origin : null;
+                          final created = await s.inviteStaffMember(
+                            email: email,
+                            role: role,
+                            baseUrl: origin,
+                          );
+                          if (!sheetCtx.mounted) return;
+                          Navigator.of(sheetCtx).pop();
+                          if (context.mounted) {
+                            _showInviteLinkDialog(context, s, created);
+                          }
+                        } catch (e) {
+                          setSt(() {
+                            error =
+                                e.toString().replaceFirst('Exception: ', '');
+                            submitting = false;
+                          });
+                        }
+                      },
+                child: const Text('Send invitation'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _showInviteLinkDialog(
+    BuildContext context,
+    AppStore s,
+    PendingTenantInvitation inv,
+  ) {
+    final link = inv.inviteUrl ?? '';
+    final code = inv.rawToken ?? '';
+    showPgSheet(
+      context: context,
+      title: 'Invitation created',
+      builder: (sheetCtx) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Share this single-use universal link or code with ${inv.email} (${inv.role.label}). Only that verified email can accept it.',
+            style: const TextStyle(fontSize: 13, color: AppColors.muted),
+          ),
+          if (link.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppColors.line),
+              ),
+              child: SelectableText(
+                link,
+                style: const TextStyle(fontSize: 12, color: AppColors.lime),
               ),
             ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final r in StaffRole.values)
-                  PgChip(
-                    active: role == r,
-                    onTap: () => setSt(() => role = r),
-                    child: Text(r.label),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 10),
             PgButton(
               full: true,
-              onPressed: name.trim().length < 3
-                  ? null
-                  : () {
-                      s.saveStaff(StaffMember(
-                        id: s.newId('s'),
-                        name: name.trim(),
-                        phone: phone,
-                        role: role,
-                        status: StaffStatus.invited,
-                        permissions: {
-                          PermKey.bookings: true,
-                          PermKey.requests: role == StaffRole.manager,
-                          PermKey.walkins: role != StaffRole.groundskeeper,
-                          PermKey.checkin: true,
-                          PermKey.revenue: false,
-                          PermKey.settings: false,
-                        },
-                      ));
-                      Navigator.of(sheetCtx).pop();
-                      s.toast('Invitation sent by SMS');
-                    },
-              child: const Text('Send invitation'),
+              icon: LucideIcons.copy,
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: link));
+                s.toast('Universal invitation link copied');
+              },
+              child: const Text('Copy universal link'),
             ),
           ],
-        ),
+          if (code.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            PgButton(
+              full: true,
+              variant: PgButtonVariant.secondary,
+              icon: LucideIcons.keyRound,
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: code));
+                s.toast('Invitation code copied');
+              },
+              child: const Text('Copy invitation code'),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1948,26 +2378,78 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         DateFormat('MMM').format(DateTime(now.year, now.month - 5 + i, 1)),
     ];
 
+    final revenueBookings = v.venueBookings
+        .where((b) =>
+            b.status == BookingStatus.confirmed ||
+            b.status == BookingStatus.checkedIn ||
+            b.status == BookingStatus.completed)
+        .toList();
+
+    final todayKey = dayKey(0);
+    final dailyHours = ['16', '17', '18', '19', '20', '21', '22', '23'];
+    final dailyVals = <double>[
+      for (final h in dailyHours)
+        revenueBookings
+            .where((b) => b.date == todayKey && b.time.startsWith('$h:'))
+            .fold<int>(0, (a, b) => a + b.price)
+            .toDouble(),
+    ];
+
+    final weeklyVals = <double>[
+      for (int i = 0; i < 7; i++)
+        revenueBookings
+            .where((b) => b.date == dayKey(i - 6))
+            .fold<int>(0, (a, b) => a + b.price)
+            .toDouble(),
+    ];
+    final weeklyLabels = [
+      for (int i = 0; i < 7; i++)
+        DateFormat('EEEEE').format(fromKey(dayKey(i - 6))),
+    ];
+
+    final monthlyVals = <double>[
+      for (int i = 0; i < 6; i++)
+        () {
+          final m = DateTime(now.year, now.month - 5 + i, 1);
+          return revenueBookings
+              .where((b) {
+                final dt = fromKey(b.date);
+                return dt.year == m.year && dt.month == m.month;
+              })
+              .fold<int>(0, (a, b) => a + b.price)
+              .toDouble();
+        }(),
+    ];
+
     final data = switch (_period) {
       'daily' => (
-          v: const <double>[180, 420, 380, 650, 1250, 1680, 1420, 890],
+          v: dailyVals,
           l: const ['16h', '17h', '18h', '19h', '20h', '21h', '22h', '23h'],
-          total: 6870,
-          delta: '+9.2%',
+          total: dailyVals.fold<double>(0, (a, b) => a + b).round(),
+          delta: '${revenueBookings.where((b) => b.date == todayKey).length} bookings',
         ),
       'monthly' => (
-          v: const <double>[38200, 41600, 39900, 45800, 48300, 52100],
+          v: monthlyVals,
           l: monthLabels,
-          total: 52100,
-          delta: '+7.9%',
+          total: monthlyVals.fold<double>(0, (a, b) => a + b).round(),
+          delta: '${revenueBookings.length} bookings',
         ),
       _ => (
-          v: const <double>[12400, 13900, 13100, 15200, 14720, 16800],
-          l: const ['W1', 'W2', 'W3', 'W4', 'W5', 'W6'],
-          total: 16800,
-          delta: '+14.3%',
+          v: weeklyVals,
+          l: weeklyLabels,
+          total: weeklyVals.fold<double>(0, (a, b) => a + b).round(),
+          delta: '${revenueBookings.length} bookings',
         ),
     };
+
+    final avgBooking = revenueBookings.isEmpty
+        ? 0
+        : (revenueBookings.fold<int>(0, (a, b) => a + b.price) /
+                revenueBookings.length)
+            .round();
+    final totalSlotsEstimate = max(1, v.livePitches.length * 14 * 7);
+    final occupancyPct =
+        ((revenueBookings.length / totalSlotsEstimate) * 100).clamp(0, 100).round();
 
     final done = v.venueBookings
         .where((b) =>
@@ -2041,7 +2523,17 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 ],
               ),
               const SizedBox(height: 16),
-              LineChart(values: data.v, labels: data.l, height: 130),
+              if (data.total <= 0)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 24),
+                  child: Text(
+                    'Not enough booking data in this period to plot a trend.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 13, color: AppColors.muted),
+                  ),
+                )
+              else
+                LineChart(values: data.v, labels: data.l, height: 130),
             ],
           ),
         ),
@@ -2051,16 +2543,16 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             Expanded(
               child: Stat(
                 label: 'Bookings',
-                value: Text('${v.venueBookings.length + 312}'),
-                sub: const Text('This month'),
+                value: Text('${v.venueBookings.length}'),
+                sub: const Text('Recorded'),
               ),
             ),
             const SizedBox(width: 10),
-            const Expanded(
+            Expanded(
               child: Stat(
                 label: 'Occupancy',
-                value: Text('74%'),
-                sub: Text('+6 pts', style: TextStyle(color: AppColors.lime)),
+                value: Text('$occupancyPct%'),
+                sub: Text('${v.livePitches.length} live pitches'),
               ),
             ),
           ],
@@ -2068,11 +2560,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         const SizedBox(height: 10),
         Row(
           children: [
-            const Expanded(
+            Expanded(
               child: Stat(
                 label: 'Avg. booking',
-                value: Text('268 DH'),
-                sub: Text('Per reservation'),
+                value: Text(fmtDH(avgBooking)),
+                sub: const Text('Per reservation'),
               ),
             ),
             const SizedBox(width: 10),
@@ -2685,10 +3177,10 @@ class _BusinessSettingsScreenState extends State<BusinessSettingsScreen> {
               ),
               const SizedBox(height: 12),
               Field(
-                label: 'Business phone',
-                icon: LucideIcons.phone,
-                value: _d.phone,
-                onChanged: (v) => setState(() => _d = _d.copyWith(phone: v)),
+                label: 'Business email',
+                icon: LucideIcons.mail,
+                value: _d.email,
+                onChanged: (v) => setState(() => _d = _d.copyWith(email: v)),
               ),
               const SizedBox(height: 12),
               PgSelect(

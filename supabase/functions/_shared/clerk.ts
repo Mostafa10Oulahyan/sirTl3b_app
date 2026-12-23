@@ -10,14 +10,6 @@ export interface ClerkEmailAddress {
   } | null;
 }
 
-export interface ClerkPhoneNumber {
-  id: string;
-  phone_number: string;
-  verification?: {
-    status?: string;
-  } | null;
-}
-
 export interface ClerkUserPayload {
   id: string;
   username?: string | null;
@@ -26,9 +18,7 @@ export interface ClerkUserPayload {
   image_url?: string | null;
   profile_image_url?: string | null;
   primary_email_address_id?: string | null;
-  primary_phone_number_id?: string | null;
   email_addresses?: ClerkEmailAddress[];
-  phone_numbers?: ClerkPhoneNumber[];
   public_metadata?: Record<string, unknown> | null;
   unsafe_metadata?: Record<string, unknown> | null;
   updated_at?: number | null;
@@ -39,8 +29,6 @@ export interface NormalizedClerkProfile {
   clerkUserId: string;
   email: string | null;
   emailVerifiedAt: string | null;
-  phoneNumber: string | null;
-  phoneVerifiedAt: string | null;
   displayName: string | null;
   username: string | null;
   avatarUrl: string | null;
@@ -165,19 +153,11 @@ export function extractClerkProfile(
     emails[0] ??
     null;
 
-  const phones = user.phone_numbers ?? [];
-  const primaryPhone =
-    phones.find((p) => p.id === user.primary_phone_number_id) ??
-    phones.find((p) => p.verification?.status === "verified") ??
-    phones[0] ??
-    null;
-
   const refIso = user.updated_at
     ? new Date(user.updated_at).toISOString()
     : new Date().toISOString();
 
   const emailVerified = primaryEmail?.verification?.status === "verified";
-  const phoneVerified = primaryPhone?.verification?.status === "verified";
 
   const fullName = [user.first_name?.trim(), user.last_name?.trim()]
     .filter((s): s is string => Boolean(s && s.length > 0))
@@ -194,8 +174,6 @@ export function extractClerkProfile(
     clerkUserId: user.id,
     email: primaryEmail?.email_address?.trim().toLowerCase() ?? null,
     emailVerifiedAt: emailVerified ? refIso : null,
-    phoneNumber: primaryPhone?.phone_number?.trim() ?? null,
-    phoneVerifiedAt: phoneVerified ? refIso : null,
     displayName: fullName.length >= 2 ? fullName : null,
     username: user.username?.trim() ?? null,
     avatarUrl: user.image_url ?? user.profile_image_url ?? null,

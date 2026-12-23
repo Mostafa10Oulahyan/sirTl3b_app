@@ -1,15 +1,17 @@
+import 'dart:convert';
+
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 /// Typed environment configuration loaded from `.env` and `env/*.env`.
 ///
 /// Architecture:
-///   - Primary authentication: Clerk (`env/auth.env`)
+///   - Primary authentication: Clerk (`env/auth.env` — Email/Password, Google OAuth, Email Verification)
 ///   - Primary database, storage & Edge Functions: Supabase (`env/supabase.env`)
 ///   - Push notifications ONLY: Firebase Cloud Messaging (`env/notifications.env`)
-///   - Maps & Booking & Payments: `env/maps.env`, `env/booking.env`, `env/payments.env`
+///   - Maps, Booking & Payments: `env/maps.env`, `env/booking.env`, `env/payments.env`
 ///
 /// Never place private/server secrets (`SUPABASE_SERVICE_ROLE_KEY`, `CLERK_SECRET_KEY`,
-/// `TWILIO_AUTH_TOKEN`, `FIREBASE_PRIVATE_KEY`) in any Flutter environment file.
+/// `FIREBASE_PRIVATE_KEY`) in any Flutter environment file.
 class Env {
   Env._();
 
@@ -20,6 +22,7 @@ class Env {
     'env/booking.env',
     'env/payments.env',
     'env/notifications.env',
+    'env/calls.env',
   ];
 
   /// Loads `.env` and all feature-scoped `env/*.env` files into [dotenv].
@@ -66,11 +69,10 @@ class Env {
         'USE_MOCK_DATA': 'true',
         'SHOW_ROLE_SWITCHER': 'true',
         'AUTH_EMAIL_PASSWORD_ENABLED': 'true',
-        'AUTH_EMAIL_OTP_ENABLED': 'true',
-        'AUTH_PHONE_OTP_ENABLED': 'true',
+        'AUTH_EMAIL_VERIFICATION_ENABLED': 'true',
         'AUTH_GOOGLE_ENABLED': 'true',
-        'OTP_LENGTH': '6',
-        'OTP_RESEND_SECONDS': '60',
+        'EMAIL_VERIFICATION_CODE_LENGTH': '6',
+        'EMAIL_VERIFICATION_RESEND_SECONDS': '60',
         ...overrides,
       },
     );
@@ -109,8 +111,8 @@ class Env {
   static String get defaultTimezone =>
       _str('DEFAULT_TIMEZONE', 'Africa/Casablanca');
   static String get currency => _str('CURRENCY', 'MAD');
-  static bool get useMockData => _bool('USE_MOCK_DATA', true);
-  static bool get showRoleSwitcher => _bool('SHOW_ROLE_SWITCHER', true);
+  static bool get useMockData => _bool('USE_MOCK_DATA', false);
+  static bool get showRoleSwitcher => _bool('SHOW_ROLE_SWITCHER', false);
 
   // ── Supabase Public Configuration ───────────────────────────────────────────
   static String get supabaseUrl => _str('SUPABASE_URL', '');
@@ -131,16 +133,51 @@ class Env {
   static String get storageBucketTenantAssets =>
       _str('SUPABASE_STORAGE_BUCKET_TENANT_ASSETS', 'tenant-assets');
 
-  // ── Clerk Primary Authentication Configuration ──────────────────────────────
-  static String get clerkPublishableKey => _str('CLERK_PUBLISHABLE_KEY', '');
-  static String get clerkFrontendApiDomain =>
-      _str('CLERK_FRONTEND_API_DOMAIN', '');
-  static bool get hasClerkConfig => clerkPublishableKey.isNotEmpty;
+  // ── Clerk Primary Authentication Configuration (Email & Google Only) ────────
+  /// Accepts the key under the names Clerk's dashboard "Quick copy" uses for other
+  /// frameworks too (Next.js / Expo), since there is no Flutter entry there.
+  static String get clerkPublishableKey {
+    for (final k in const [
+      'CLERK_PUBLISHABLE_KEY',
+      'NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY',
+      'EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY',
+    ]) {
+      final v = _str(k, '');
+      if (v.isNotEmpty) return v;
+    }
+    return '';
+  }
+
+  /// Clerk Frontend API domain. Falls back to decoding it from the publishable key
+  /// (`pk_test_<base64("<domain>$")>`).
+  static String get clerkFrontendApiDomain {
+    final explicit = _str('CLERK_FRONTEND_API_DOMAIN', '');
+    if (explicit.isNotEmpty) return explicit;
+    return clerkDomainFromPublishableKey(clerkPublishableKey);
+  }
+
+  static String clerkDomainFromPublishableKey(String key) {
+    final m = RegExp(r'^pk_(test|live)_(.+)$').firstMatch(key.trim());
+    if (m == null) return '';
+    try {
+      var b64 = m.group(2)!;
+      b64 = b64.padRight(b64.length + (4 - b64.length % 4) % 4, '=');
+      final decoded = utf8.decode(base64.decode(b64));
+      return decoded.endsWith(r'$')
+          ? decoded.substring(0, decoded.length - 1)
+          : decoded;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static bool get hasClerkConfig =>
+      clerkPublishableKey.startsWith('pk_') && clerkFrontendApiDomain.isNotEmpty;
 
   static bool get authEmailPasswordEnabled =>
       _bool('AUTH_EMAIL_PASSWORD_ENABLED', true);
-  static bool get authEmailOtpEnabled => _bool('AUTH_EMAIL_OTP_ENABLED', true);
-  static bool get authPhoneOtpEnabled => _bool('AUTH_PHONE_OTP_ENABLED', true);
+  static bool get authEmailVerificationEnabled =>
+      _bool('AUTH_EMAIL_VERIFICATION_ENABLED', true);
   static bool get authGoogleEnabled => _bool('AUTH_GOOGLE_ENABLED', true);
 
   static String get googleWebClientId => _str('GOOGLE_WEB_CLIENT_ID', '');
@@ -150,15 +187,29 @@ class Env {
 
   static String get authRedirectUrl =>
       _str('AUTH_REDIRECT_URL', 'io.sirtl3b.app://login-callback');
-  static int get otpLength => _int('OTP_LENGTH', 6);
-  static int get otpResendSeconds => _int('OTP_RESEND_SECONDS', 60);
-  static String get defaultPhoneCountryCode =>
-      _str('DEFAULT_PHONE_COUNTRY_CODE', '+212');
+  static int get emailVerificationCodeLength =>
+      _int('EMAIL_VERIFICATION_CODE_LENGTH', 6);
+  static int get emailVerificationResendSeconds =>
+      _int('EMAIL_VERIFICATION_RESEND_SECONDS', 60);
   static String get clerkSyncFunction =>
       _str('CLERK_SYNC_FUNCTION', 'clerk-sync-profile');
 
-  // ── Maps ────────────────────────────────────────────────────────────────────
-  static String get googleMapsApiKey => _str('GOOGLE_MAPS_API_KEY', '');
+  // ── Maps (MapTiler Cloud + MapLibre) ───────────────────────────────────────
+  static String get maptilerApiKey => _str('MAPTILER_API_KEY', '');
+  static String get maptilerStyleBaseUrl => _str(
+        'MAPTILER_STYLE_URL',
+        'https://api.maptiler.com/maps/streets-v4/style.json',
+      );
+  static bool get hasMapTilerConfig =>
+      maptilerApiKey.isNotEmpty && maptilerApiKey != 'YOUR_MAPTILER_API_KEY';
+
+  /// Full MapTiler Streets v4 style URL with runtime API key attached.
+  static String get maptilerStyleUrl {
+    if (!hasMapTilerConfig) return '';
+    final sep = maptilerStyleBaseUrl.contains('?') ? '&' : '?';
+    return '$maptilerStyleBaseUrl${sep}key=$maptilerApiKey';
+  }
+
   static double get defaultMapLat => _double('DEFAULT_MAP_LAT', 33.5731);
   static double get defaultMapLng => _double('DEFAULT_MAP_LNG', -7.5898);
   static int get defaultSearchRadiusMeters =>
@@ -210,4 +261,32 @@ class Env {
 
   static bool get hasFirebaseConfig =>
       firebaseProjectId.isNotEmpty && firebaseMessagingSenderId.isNotEmpty;
+
+  // ── Booking-Based WebRTC Voice Calling (Free STUN + Configurable TURN) ─────
+  static bool get voiceCallsEnabled => _bool('VOICE_CALLS_ENABLED', true);
+  static List<String> get webrtcStunUrls => _str(
+        'WEBRTC_STUN_URLS',
+        'stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302',
+      )
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+  static String get webrtcTurnUrl => _str('WEBRTC_TURN_URL', '');
+  static String get webrtcTurnUsername => _str('WEBRTC_TURN_USERNAME', '');
+  static String get webrtcTurnCredential => _str('WEBRTC_TURN_CREDENTIAL', '');
+
+  static List<Map<String, dynamic>> get webrtcIceServers {
+    final servers = <Map<String, dynamic>>[
+      if (webrtcStunUrls.isNotEmpty) {'urls': webrtcStunUrls},
+    ];
+    if (webrtcTurnUrl.isNotEmpty) {
+      servers.add({
+        'urls': webrtcTurnUrl,
+        if (webrtcTurnUsername.isNotEmpty) 'username': webrtcTurnUsername,
+        if (webrtcTurnCredential.isNotEmpty) 'credential': webrtcTurnCredential,
+      });
+    }
+    return servers;
+  }
 }

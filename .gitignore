@@ -62,3 +62,5 @@ AuthKey_*.p8
 *.md
 node_modules/
 **/node_modules/
+build-log.txt
+*.sql.bak

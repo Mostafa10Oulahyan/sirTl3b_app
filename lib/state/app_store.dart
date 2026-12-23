@@ -1,9 +1,13 @@
 import 'dart:async';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../core/calls/webrtc_engine.dart';
 import '../core/env/env.dart';
+import '../core/i18n/app_l10n.dart';
 import '../core/utils/format.dart';
 import '../data/models.dart';
+import '../data/repositories/supabase_marketplace_repository.dart';
 import '../data/seed.dart';
 
 const String ownerTenantId = 't1';
@@ -18,44 +22,8 @@ const List<BookingStatus> _activeStatuses = [
 ];
 
 class AppStore extends ChangeNotifier {
-  AppStore() {
+  AppStore({bool? useMockData}) : _useMockData = useMockData ?? Env.useMockData {
     final t0 = DateTime.now().millisecondsSinceEpoch;
-    _pitches = buildSeedPitches(t0);
-    _bookings = buildSeedBookings(t0);
-    _reviews = buildSeedReviews(t0);
-    _notices = buildSeedNotices(t0);
-    _staff = buildSeedStaff();
-    _tenants = List<Tenant>.from(seedTenants);
-    _disputes = buildSeedDisputes(t0);
-    _passes = _buildInitialPasses(_bookings, t0);
-    _blocks = [
-      BlockSlot(
-        pitchId: 'p1',
-        date: dayKey(0),
-        time: '23:00',
-        reason: 'Turf maintenance',
-      ),
-    ];
-    _activity = [
-      ActivityEvent(
-        id: 'a1',
-        role: 'player',
-        text: 'Hamza Naciri requested Atlas Football · today 21:00',
-        at: t0 - 14 * 60000,
-      ),
-      ActivityEvent(
-        id: 'a2',
-        role: 'staff',
-        text: 'Reda checked in Mehdi Lahlou · Atlas Football 19:00',
-        at: t0 - 40 * 60000,
-      ),
-      ActivityEvent(
-        id: 'a3',
-        role: 'owner',
-        text: 'Atlas Sports Group registered walk-in FC Maarif',
-        at: t0 - 2 * 3600000,
-      ),
-    ];
     _hours = List<DayHours>.generate(
       weekdays.length,
       (i) => DayHours(
@@ -64,11 +32,194 @@ class AppStore extends ChangeNotifier {
         close: '00:00',
       ),
     );
-    _closures = [
-      Closure(id: 'c1', date: dayKey(9), label: 'Eid al-Adha'),
-      Closure(id: 'c2', date: dayKey(10), label: 'Eid al-Adha'),
-    ];
+
+    if (_useMockData) {
+      _pitches = buildSeedPitches(t0);
+      _bookings = buildSeedBookings(t0);
+      _reviews = buildSeedReviews(t0);
+      _notices = buildSeedNotices(t0);
+      _staff = buildSeedStaff();
+      _tenants = List<Tenant>.from(seedTenants);
+      _disputes = buildSeedDisputes(t0);
+      _passes = _buildInitialPasses(_bookings, t0);
+      _favorites = ['p1', 'p4'];
+      _blocks = [
+        BlockSlot(
+          pitchId: 'p1',
+          date: dayKey(0),
+          time: '23:00',
+          reason: 'Turf maintenance',
+        ),
+      ];
+      _activity = [
+        ActivityEvent(
+          id: 'a1',
+          role: 'player',
+          text: 'Hamza Naciri requested Atlas Football · today 21:00',
+          at: t0 - 14 * 60000,
+        ),
+        ActivityEvent(
+          id: 'a2',
+          role: 'staff',
+          text: 'Reda checked in Mehdi Lahlou · Atlas Football 19:00',
+          at: t0 - 40 * 60000,
+        ),
+        ActivityEvent(
+          id: 'a3',
+          role: 'owner',
+          text: 'Atlas Sports Group registered walk-in FC Maarif',
+          at: t0 - 2 * 3600000,
+        ),
+      ];
+      _closures = [
+        Closure(id: 'c1', date: dayKey(9), label: 'Eid al-Adha'),
+        Closure(id: 'c2', date: dayKey(10), label: 'Eid al-Adha'),
+      ];
+      _profile = seedMe;
+      _business = const BusinessSettingsData(
+        name: 'Atlas Sports Group',
+        email: 'contact@atlas-sports.ma',
+        city: 'Casablanca',
+        address: 'Bd de la Corniche, Ain Diab',
+        autoAccept: false,
+        policy: '6h',
+      );
+      _activeTenantId = ownerTenantId;
+    } else {
+      // Production mode: ZERO static/fake seed data. All records come from Supabase.
+      _pitches = <Pitch>[];
+      _bookings = <Booking>[];
+      _reviews = <Review>[];
+      _notices = <Notice>[];
+      _staff = <StaffMember>[];
+      _tenants = <Tenant>[];
+      _disputes = <AttendanceDispute>[];
+      _passes = <String, BookingVerificationPass>{};
+      _favorites = <String>[];
+      _blocks = <BlockSlot>[];
+      _activity = <ActivityEvent>[];
+      _closures = <Closure>[];
+      _profile = const PlayerProfile(
+        id: '',
+        name: 'Player',
+        email: '',
+        emailVerified: false,
+        city: '',
+        position: 'Midfielder',
+      );
+      _business = const BusinessSettingsData(
+        name: '',
+        email: '',
+        city: '',
+        address: '',
+        autoAccept: false,
+        policy: '6h',
+      );
+      _activeTenantId = '';
+    }
   }
+
+  final bool _useMockData;
+  bool get isProductionMode => !_useMockData;
+
+  SupabaseMarketplaceRepository? _repo;
+  AuthorizationContext? _authContext;
+  bool _isLoadingData = false;
+  String? _dataError;
+  PlayerReliability? _serverReliability;
+  double? _userLat;
+  double? _userLng;
+  Uint8List? _localAvatarBytes;
+  List<PendingTenantInvitation> _pendingInvitations = const [];
+  String? _pendingInviteToken;
+  TenantCallSettings _tenantCallSettings = const TenantCallSettings();
+  BookingCallSession? _activeCall;
+  WebRtcAudioEngine? _webrtc;
+  RealtimeChannel? _callChannel;
+
+  bool get isLoadingData => _isLoadingData;
+  String? get dataError => _dataError;
+  AuthorizationContext? get authContext => _authContext;
+  double? get userLat => _userLat;
+  double? get userLng => _userLng;
+  Uint8List? get localAvatarBytes => _localAvatarBytes;
+  List<PendingTenantInvitation> get pendingInvitations => _pendingInvitations;
+  String? get pendingInviteToken => _pendingInviteToken;
+  TenantCallSettings get tenantCallSettings => _tenantCallSettings;
+  BookingCallSession? get activeCall => _activeCall;
+
+  void setPendingInviteToken(String? token) {
+    final cleaned = token?.trim();
+    _pendingInviteToken =
+        (cleaned == null || cleaned.isEmpty) ? null : cleaned;
+    notifyListeners();
+  }
+
+  /// Number of active workspaces currently owned by this user.
+  int get ownedTenantCount => _useMockData
+      ? ownerWorkspaces.length
+      : authorizedWorkspaces.where((w) => w.isOwner).length;
+
+  /// Maximum workspaces allowed by the owner's highest active subscription plan:
+  /// Starter = 1, Pro = 3, Business = 10.
+  int get maxOwnedTenants {
+    if (_useMockData) return planById(_plan.id).maxTenants;
+    final owned = authorizedWorkspaces.where((w) => w.isOwner).toList();
+    if (owned.isEmpty) return 1;
+    var best = 1;
+    for (final w in owned) {
+      final limit = planById(w.planId).maxTenants;
+      if (limit > best) best = limit;
+    }
+    return best;
+  }
+
+  bool get canCreateAnotherTenant =>
+      ownedTenantCount == 0 || ownedTenantCount < maxOwnedTenants;
+
+  /// Non-owner active staff count + open pending invitations (matches DB seat rule).
+  int get usedStaffSeats =>
+      _staff.where((m) => !m.isOwner && m.status == StaffStatus.active).length +
+      _pendingInvitations.length;
+  bool get isPlatformAdmin =>
+      _useMockData || (_authContext?.isPlatformAdmin ?? false);
+  List<AuthorizedWorkspace> get authorizedWorkspaces =>
+      _authContext?.workspaces ?? const <AuthorizedWorkspace>[];
+
+  AuthorizedWorkspace? get activeWorkspace {
+    for (final w in authorizedWorkspaces) {
+      if (w.tenantId == _activeTenantId) return w;
+    }
+    return authorizedWorkspaces.firstOrNull;
+  }
+
+  /// Authoritative experience gate:
+  /// - Player: available to every authenticated user.
+  /// - Owner: requires an active `owner` membership in `tenant_members`.
+  /// - Staff: requires an active membership in `tenant_members`.
+  /// - Super Admin: verified strictly server-side from `platform_admins`.
+  bool canAccessRole(Role r) {
+    if (_useMockData) return true;
+    return switch (r) {
+      Role.player => true,
+      Role.owner => _authContext?.canAccessOwner ?? false,
+      Role.staff => _authContext?.canAccessStaff ?? false,
+      Role.admin => _authContext?.isPlatformAdmin ?? false,
+    };
+  }
+
+  /// Checks effective PostgreSQL permission returned by `my_tenant_permissions(p_tenant_id)`.
+  bool hasTenantPermission(String permission) {
+    if (_useMockData) return true;
+    return activeWorkspace?.hasPermission(permission) ?? false;
+  }
+
+  List<Role> get authorizedRoles => [
+        Role.player,
+        if (canAccessRole(Role.owner)) Role.owner,
+        if (canAccessRole(Role.staff)) Role.staff,
+        if (canAccessRole(Role.admin)) Role.admin,
+      ];
 
   int _uid = 100;
   int _toastCounter = 0;
@@ -77,7 +228,7 @@ class AppStore extends ChangeNotifier {
   String newId(String prefix) => '$prefix${++_uid}';
 
   Role _role = Role.player;
-  String _activeTenantId = ownerTenantId;
+  late String _activeTenantId;
   late List<Pitch> _pitches;
   late List<Booking> _bookings;
   late List<Review> _reviews;
@@ -86,20 +237,13 @@ class AppStore extends ChangeNotifier {
   late List<Tenant> _tenants;
   late List<AttendanceDispute> _disputes;
   late Map<String, BookingVerificationPass> _passes;
-  List<String> _favorites = ['p1', 'p4'];
+  late List<String> _favorites;
   late List<BlockSlot> _blocks;
   late List<ActivityEvent> _activity;
-  PlayerProfile _profile = seedMe;
-  BusinessSettingsData _business = const BusinessSettingsData(
-    name: 'Atlas Sports Group',
-    phone: '+212 5 22 39 14 20',
-    city: 'Casablanca',
-    address: 'Bd de la Corniche, Ain Diab',
-    autoAccept: false,
-    policy: '6h',
-  );
+  late PlayerProfile _profile;
+  late BusinessSettingsData _business;
   PlanSelection _plan = const PlanSelection(
-    id: PlanId.pro,
+    id: PlanId.starter,
     billing: BillingCycle.monthly,
   );
   AppFlags _flags = const AppFlags();
@@ -111,10 +255,35 @@ class AppStore extends ChangeNotifier {
 
   Role get role => _role;
   String get activeTenantId => _activeTenantId;
-  Tenant get activeTenant =>
-      _tenants.firstWhere((t) => t.id == _activeTenantId, orElse: () => _tenants.first);
-  List<Tenant> get ownerWorkspaces =>
-      _tenants.where((t) => t.id == 't1' || t.id == 't2').toList();
+  Tenant get activeTenant {
+    for (final t in _tenants) {
+      if (t.id == _activeTenantId) return t;
+    }
+    if (_tenants.isNotEmpty) return _tenants.first;
+    return const Tenant(
+      id: '',
+      name: 'Workspace',
+      owner: '',
+      email: '',
+      city: 'Casablanca',
+      plan: PlanId.starter,
+      pitches: 0,
+      bookings: 0,
+      registered: '',
+      status: TenantStatus.active,
+    );
+  }
+
+  List<Tenant> get ownerWorkspaces {
+    if (_useMockData) {
+      return _tenants.where((t) => t.id == 't1' || t.id == 't2').toList();
+    }
+    final allowedIds = authorizedWorkspaces
+        .where((w) => w.isOwner)
+        .map((w) => w.tenantId)
+        .toSet();
+    return _tenants.where((t) => allowedIds.contains(t.id)).toList();
+  }
   List<Pitch> get pitches => _pitches;
   List<Booking> get bookings => _bookings;
   List<Review> get reviews => _reviews;
@@ -134,6 +303,8 @@ class AppStore extends ChangeNotifier {
   List<ToastMessage> get toasts => _toasts;
   NavRequest? get navRequest => _navRequest;
   PlayerAppSettings get settings => _settings;
+  String get localeCode => AppL10n.normalize(_profile.locale);
+  bool get isRtl => localeCode == 'ar';
   List<DayHours> get hours => _hours;
   List<Closure> get closures => _closures;
 
@@ -166,17 +337,211 @@ class AppStore extends ChangeNotifier {
   }
 
   void setRole(Role r) {
+    if (!canAccessRole(r)) {
+      toast('You do not have permission to access ${r.name} workspace.', ToastTone.error);
+      return;
+    }
     _role = r;
+    if (r == Role.owner && activeWorkspace != null) {
+      _flags = _flags.copyWith(ownerOnboarded: true);
+    } else if (r == Role.staff && activeWorkspace != null) {
+      _flags = _flags.copyWith(staffAuthed: true);
+    } else if (r == Role.admin && isPlatformAdmin) {
+      _flags = _flags.copyWith(adminAuthed: true);
+    }
     notifyListeners();
   }
 
   void go(Role r, String target) {
+    if (!canAccessRole(r)) return;
     _role = r;
     _navRequest = NavRequest(
       role: r,
       target: target,
       n: DateTime.now().microsecondsSinceEpoch,
     );
+    notifyListeners();
+  }
+
+  /// Loads all real data from Supabase PostgreSQL for the authenticated Clerk user.
+  /// Never silently falls back to mock data if a production query fails.
+  Future<void> loadFromSupabase(SupabaseMarketplaceRepository repo) async {
+    _repo = repo;
+    if (_useMockData) return;
+
+    _isLoadingData = true;
+    _dataError = null;
+    notifyListeners();
+
+    try {
+      final ctx = await repo.fetchAuthorizationContext();
+      _authContext = ctx;
+
+      if (ctx != null) {
+        final details = await repo.fetchPlayerProfileDetails(ctx.profileId);
+        final hasSavedCity =
+            details.city != null && details.city!.trim().isNotEmpty;
+        _profile = PlayerProfile(
+          id: ctx.profileId,
+          clerkUserId: ctx.clerkUserId,
+          username: ctx.username,
+          avatarUrl: ctx.avatarUrl,
+          name: ctx.displayName,
+          email: ctx.email,
+          emailVerified: ctx.emailVerified,
+          city: details.city ?? _profile.city,
+          position: _profile.position,
+          bio: details.bio ?? _profile.bio,
+          preferredFormat: details.preferredFormat ?? _profile.preferredFormat,
+          visibility: details.visibility,
+          locale: ctx.locale,
+        );
+        _settings = _settings.copyWith(
+          language: AppL10n.labelFor(ctx.locale),
+        );
+        // Require first-time profile setup when `player_profiles.city` has not been set yet.
+        _flags = _flags.copyWith(playerProfileCompleted: hasSavedCity);
+
+        if (ctx.workspaces.isNotEmpty) {
+          if (_activeTenantId.isEmpty ||
+              !ctx.workspaces.any((w) => w.tenantId == _activeTenantId)) {
+            _activeTenantId = ctx.workspaces.first.tenantId;
+          }
+          final w = activeWorkspace!;
+          _plan = PlanSelection(id: w.planId, billing: _plan.billing);
+          _business = _business.copyWith(name: w.tenantName);
+          _tenants = ctx.workspaces
+              .map(
+                (ws) => Tenant(
+                  id: ws.tenantId,
+                  name: ws.tenantName,
+                  owner: ws.tenantSlug,
+                  email: ctx.email,
+                  city: 'Morocco',
+                  plan: ws.planId,
+                  pitches: 0,
+                  bookings: 0,
+                  registered: '',
+                  status: ws.tenantStatus,
+                ),
+              )
+              .toList();
+          _flags = _flags.copyWith(
+            ownerOnboarded: ctx.canAccessOwner,
+            staffAuthed: ctx.canAccessStaff,
+            adminAuthed: ctx.isPlatformAdmin,
+          );
+        } else {
+          _flags = _flags.copyWith(
+            ownerOnboarded: false,
+            staffAuthed: false,
+            adminAuthed: ctx.isPlatformAdmin,
+          );
+        }
+
+        // Enforce role authorization if current role is no longer allowed.
+        if (!canAccessRole(_role)) {
+          _role = Role.player;
+        }
+      }
+
+      // 1. Public marketplace pitches via `search_pitches` RPC.
+      final marketPitches = await repo.searchPitches(limit: 100);
+      final mergedPitches = <String, Pitch>{
+        for (final p in marketPitches) p.id: p,
+      };
+
+      // 2. Player bookings, reliability & notifications.
+      final mergedBookings = <String, Booking>{};
+      if (ctx != null) {
+        final playerBookings = await repo.fetchPlayerBookings(
+          profileId: ctx.profileId,
+          playerName: ctx.displayName,
+          playerEmail: ctx.email,
+        );
+        for (final b in playerBookings) {
+          mergedBookings[b.id] = b;
+        }
+        _serverReliability = await repo.fetchPlayerReliability(
+          ctx.profileId,
+          playerName: ctx.displayName,
+        );
+        _notices = await repo.fetchNotifications(ctx.profileId);
+
+        // Subscribe to Supabase Realtime for live booking & notification updates.
+        repo.subscribeToUserRealtime(
+          profileId: ctx.profileId,
+          onBookingChanged: () => unawaited(retrySync()),
+          onNotificationChanged: () => unawaited(retrySync()),
+        );
+      }
+
+      // 3. Active tenant workspace data (Owner / Staff).
+      if (_activeTenantId.isNotEmpty && activeWorkspace != null) {
+        final tPitches = await repo.fetchTenantPitches(_activeTenantId);
+        for (final p in tPitches) {
+          mergedPitches[p.id] = p;
+        }
+        if (hasTenantPermission('view_bookings')) {
+          final tBookings = await repo.fetchTenantBookings(_activeTenantId);
+          for (final b in tBookings) {
+            mergedBookings[b.id] = b;
+          }
+        }
+        try {
+          _staff = await repo.listTenantMembers(_activeTenantId);
+        } catch (_) {}
+        try {
+          _pendingInvitations =
+              await repo.listTenantInvitations(_activeTenantId);
+        } catch (_) {}
+        try {
+          _tenantCallSettings =
+              await repo.fetchTenantCallSettings(_activeTenantId);
+        } catch (_) {}
+        try {
+          _disputes = await repo.fetchTenantDisputes(_activeTenantId);
+        } catch (_) {}
+      }
+
+      // 4. Super Admin platform data (only if verified in `platform_admins`).
+      if (ctx?.isPlatformAdmin == true) {
+        try {
+          _tenants = await repo.fetchAdminTenants();
+        } catch (_) {}
+      }
+
+      _pitches = mergedPitches.values.toList();
+      _bookings = mergedBookings.values.toList();
+    } catch (e) {
+      _dataError = 'Unable to load data from Supabase: $e';
+    } finally {
+      _isLoadingData = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> retrySync() async {
+    final repo = _repo;
+    if (repo == null || _useMockData) return;
+    await loadFromSupabase(repo);
+  }
+
+  void clearSessionData() {
+    _repo?.unsubscribeRealtime();
+    _authContext = null;
+    _serverReliability = null;
+    _role = Role.player;
+    _flags = const AppFlags();
+    if (!_useMockData) {
+      _bookings = <Booking>[];
+      _notices = <Notice>[];
+      _staff = <StaffMember>[];
+      _tenants = <Tenant>[];
+      _disputes = <AttendanceDispute>[];
+      _passes = <String, BookingVerificationPass>{};
+      _activeTenantId = '';
+    }
     notifyListeners();
   }
 
@@ -329,7 +694,6 @@ class AppStore extends ChangeNotifier {
     required int duration,
     required int price,
     required String name,
-    required String phone,
   }) {
     final p = pitchById(pitchId);
     final autoConfirm = p.tenantId == _activeTenantId && _business.autoAccept;
@@ -342,7 +706,11 @@ class AppStore extends ChangeNotifier {
       time: time,
       duration: duration,
       price: price,
-      customer: BookingCustomer(name: name, phone: phone, id: seedMe.id),
+      customer: BookingCustomer(
+        name: name,
+        email: _profile.email,
+        id: _profile.id,
+      ),
       status: autoConfirm ? BookingStatus.confirmed : BookingStatus.pending,
       source: BookingSource.app,
       paymentCollected: false,
@@ -442,7 +810,7 @@ class AppStore extends ChangeNotifier {
       }
     }
 
-    if (b.customer.id == seedMe.id) {
+    if (b.customer.id == _profile.id) {
       if (status == BookingStatus.confirmed) {
         _notify(
           audience: NoticeAudience.player,
@@ -524,6 +892,33 @@ class AppStore extends ChangeNotifier {
       '$who ${verb[status] ?? status.key} $custPart${p.name} ${b.time}',
     );
     notifyListeners();
+
+    if (!_useMockData && _repo != null) {
+      final repo = _repo!;
+      unawaited(() async {
+        try {
+          switch (status) {
+            case BookingStatus.confirmed:
+              await repo.confirmBooking(id);
+            case BookingStatus.rejected:
+              await repo.rejectBooking(id);
+            case BookingStatus.cancelled:
+              await repo.cancelBooking(id);
+            case BookingStatus.completed:
+              await repo.completeBooking(id);
+            case BookingStatus.checkedIn:
+              await repo.recordAttendance(bookingId: id, status: 'checked_in');
+            case BookingStatus.noShow:
+              await repo.recordAttendance(bookingId: id, status: 'no_show');
+            case BookingStatus.pending:
+              break;
+          }
+        } catch (e) {
+          toast('Sync error: $e', ToastTone.error);
+          await retrySync();
+        }
+      }());
+    }
   }
 
   Booking addWalkIn({
@@ -533,7 +928,6 @@ class AppStore extends ChangeNotifier {
     required int duration,
     required int price,
     required String name,
-    required String phone,
     required bool paid,
     required Role actor,
   }) {
@@ -548,7 +942,6 @@ class AppStore extends ChangeNotifier {
       price: price,
       customer: BookingCustomer(
         name: name,
-        phone: phone,
         id: name.toLowerCase().replaceAll(RegExp(r'\s+'), '-'),
       ),
       status: paid ? BookingStatus.checkedIn : BookingStatus.confirmed,
@@ -650,12 +1043,14 @@ class AppStore extends ChangeNotifier {
 
   void setFlag({
     bool? playerAuthed,
+    bool? playerProfileCompleted,
     bool? ownerOnboarded,
     bool? staffAuthed,
     bool? adminAuthed,
   }) {
     _flags = _flags.copyWith(
       playerAuthed: playerAuthed,
+      playerProfileCompleted: playerProfileCompleted,
       ownerOnboarded: ownerOnboarded,
       staffAuthed: staffAuthed,
       adminAuthed: adminAuthed,
@@ -697,6 +1092,50 @@ class AppStore extends ChangeNotifier {
       _log('owner', '${_business.name} submitted ${p.name} for review');
     }
     notifyListeners();
+  }
+
+  /// Uploads a real pitch photo to Supabase Storage (`pitch-images` bucket).
+  Future<({String storagePath, String publicUrl})> uploadPitchPhoto({
+    required String pitchKey,
+    required Uint8List bytes,
+    String extension = 'jpg',
+  }) async {
+    if (_useMockData || _repo == null) {
+      return (storagePath: '', publicUrl: AppImages.casablanca);
+    }
+    return _repo!.uploadPitchImage(
+      tenantId: _activeTenantId,
+      pitchKey: pitchKey,
+      bytes: bytes,
+      extension: extension,
+    );
+  }
+
+  /// Saves a pitch with its real map coordinates (`lat`, `lng`) and uploaded photos
+  /// to Supabase (`public.pitches` & `public.pitch_images`), so players immediately
+  /// see the marker on the MapTiler Explore map once published.
+  Future<Pitch> savePitchToSupabase({
+    required Pitch pitch,
+    required bool isNew,
+    required List<({String storagePath, String publicUrl})> uploadedImages,
+    required bool submitForReview,
+  }) async {
+    if (_useMockData || _repo == null) {
+      savePitch(pitch, isNew);
+      return pitch;
+    }
+
+    final saved = await _repo!.upsertPitch(
+      pitch: pitch.copyWith(tenantId: _activeTenantId),
+      isNew: isNew,
+      uploadedImages: uploadedImages,
+      submitForReview: submitForReview,
+    );
+    _pitches = isNew
+        ? [saved, ..._pitches]
+        : _pitches.map((x) => x.id == saved.id ? saved : x).toList();
+    notifyListeners();
+    return saved;
   }
 
   void updatePitch(String id, Pitch Function(Pitch current) updater) {
@@ -751,6 +1190,9 @@ class AppStore extends ChangeNotifier {
         .map((n) => n.audience == audience ? n.copyWith(read: true) : n)
         .toList();
     notifyListeners();
+    if (!_useMockData && _repo != null && _profile.id.isNotEmpty) {
+      unawaited(_repo!.markAllNotificationsRead(_profile.id));
+    }
   }
 
   void saveStaff(StaffMember s) {
@@ -772,6 +1214,10 @@ class AppStore extends ChangeNotifier {
     }).toList();
     _log('admin', 'Admin set ${name ?? id} to ${status.name}');
     notifyListeners();
+    if (!_useMockData && _repo != null && isPlatformAdmin) {
+      final dbStatus = status == TenantStatus.suspended ? 'suspended' : 'active';
+      unawaited(_repo!.adminSetTenantStatus(tenantId: id, status: dbStatus));
+    }
   }
 
   void setTenantPlan(String id, PlanId planId) {
@@ -786,6 +1232,175 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Records the player's real GPS location & reverse-geocoded city, persisting
+  /// the city to Supabase (`player_profiles.city` & `player_preferences.preferred_city`).
+  Future<void> setUserLocation({
+    required double lat,
+    required double lng,
+    String? city,
+  }) async {
+    _userLat = lat;
+    _userLng = lng;
+    final cleanCity = city?.trim() ?? '';
+    if (cleanCity.isNotEmpty) {
+      _profile = _profile.copyWith(city: cleanCity);
+    }
+    notifyListeners();
+
+    if (!_useMockData &&
+        _repo != null &&
+        _profile.id.isNotEmpty &&
+        cleanCity.isNotEmpty) {
+      try {
+        await _repo!.updatePlayerProfile(
+          profileId: _profile.id,
+          displayName: _profile.name,
+          city: cleanCity,
+        );
+      } catch (_) {}
+    }
+  }
+
+  /// Uploads a player's avatar photo to Supabase Storage (`avatars` bucket) and
+  /// updates `profiles.avatar_url` & `player_profiles.avatar_path`.
+  Future<String?> uploadPlayerAvatar({
+    required Uint8List bytes,
+    String extension = 'jpg',
+  }) async {
+    _localAvatarBytes = bytes;
+    notifyListeners();
+
+    if (_useMockData || _repo == null) {
+      toast('Profile photo updated');
+      return _profile.avatarUrl;
+    }
+
+    if (_profile.id.isEmpty) {
+      final ctx = await _repo!.fetchAuthorizationContext();
+      if (ctx != null) {
+        _authContext = ctx;
+        _profile = _profile.copyWith(
+          clerkUserId: ctx.clerkUserId,
+          email: ctx.email,
+          emailVerified: ctx.emailVerified,
+        );
+      }
+    }
+
+    final targetId = _authContext?.profileId ?? _profile.id;
+    if (targetId.isEmpty) {
+      toast('Sign in and sync your profile before uploading a photo.', ToastTone.error);
+      return null;
+    }
+
+    final url = await _repo!.uploadPlayerAvatar(
+      profileId: targetId,
+      bytes: bytes,
+      extension: extension,
+    );
+    _profile = _profile.copyWith(avatarUrl: url);
+    notifyListeners();
+    toast('Profile photo saved');
+    return url;
+  }
+
+  /// Updates the player's profile in state AND persists editable fields
+  /// to Supabase (`public.profiles`, `public.player_profiles`, `public.player_preferences`).
+  Future<void> savePlayerProfile(PlayerProfile p) async {
+    _profile = p;
+    notifyListeners();
+    if (!_useMockData && _repo != null && _profile.id.isNotEmpty) {
+      try {
+        await _repo!.updatePlayerProfile(
+          profileId: _profile.id,
+          displayName: p.name,
+          city: p.city,
+          bio: p.bio,
+          visibility: p.visibility,
+          locale: p.locale,
+          preferredFormatCode: p.preferredFormat,
+        );
+      } catch (e) {
+        toast('Could not save profile to Supabase: $e', ToastTone.error);
+      }
+    }
+  }
+
+  /// Completes first-time player profile onboarding after account creation,
+  /// persists all fields to Supabase, updates local state, and unlocks Home.
+  Future<void> completePlayerProfileSetup({
+    required String displayName,
+    required String city,
+    required String position,
+    String? preferredFormat,
+    String? bio,
+    required String locale,
+    required String visibility,
+  }) async {
+    final cleanName = displayName.trim();
+    final cleanCity = city.trim();
+    final cleanBio = bio?.trim();
+
+    if (!_useMockData && _repo != null) {
+      // Ensure auth context / profile_id is loaded before saving.
+      if (_profile.id.isEmpty) {
+        final ctx = await _repo!.fetchAuthorizationContext();
+        if (ctx != null) {
+          _authContext = ctx;
+          _profile = PlayerProfile(
+            id: ctx.profileId,
+            clerkUserId: ctx.clerkUserId,
+            username: ctx.username,
+            avatarUrl: ctx.avatarUrl,
+            name: cleanName,
+            email: ctx.email,
+            emailVerified: ctx.emailVerified,
+            city: cleanCity,
+            position: position,
+            bio: cleanBio,
+            preferredFormat: preferredFormat,
+            visibility: visibility,
+            locale: locale,
+          );
+        }
+      }
+
+      if (_profile.id.isNotEmpty) {
+        await _repo!.updatePlayerProfile(
+          profileId: _profile.id,
+          displayName: cleanName,
+          city: cleanCity,
+          bio: cleanBio ?? '',
+          visibility: visibility,
+          locale: locale,
+          preferredFormatCode: preferredFormat,
+        );
+      }
+    }
+
+    _profile = _profile.copyWith(
+      name: cleanName,
+      city: cleanCity,
+      position: position,
+      bio: cleanBio,
+      preferredFormat: preferredFormat,
+      visibility: visibility,
+      locale: locale,
+    );
+
+    final langLabel = switch (locale) {
+      'fr' => 'Français',
+      'ar' => 'العربية',
+      _ => 'English',
+    };
+    _settings = _settings.copyWith(language: langLabel);
+    _flags = _flags.copyWith(playerProfileCompleted: true);
+    notifyListeners();
+
+    final firstName = cleanName.split(RegExp(r'\s+')).first;
+    toast('Welcome to SIR TL3B, $firstName!');
+  }
+
   void setBusiness(BusinessSettingsData b) {
     _business = b;
     notifyListeners();
@@ -794,6 +1409,667 @@ class AppStore extends ChangeNotifier {
   void setSettings(PlayerAppSettings s) {
     _settings = s;
     notifyListeners();
+  }
+
+  /// Switches the app language (`en`, `fr`, `ar`), flips RTL when Arabic,
+  /// and persists `locale` to `public.profiles` in Supabase.
+  Future<void> setLocale(String localeOrLabel) async {
+    final code = AppL10n.normalize(localeOrLabel);
+    final label = AppL10n.labelFor(code);
+    _profile = _profile.copyWith(locale: code);
+    _settings = _settings.copyWith(language: label);
+    notifyListeners();
+
+    if (!_useMockData && _repo != null) {
+      try {
+        var profileId = _profile.id;
+        if (profileId.isEmpty) {
+          final ctx = await _repo!.fetchAuthorizationContext();
+          if (ctx != null) {
+            _authContext = ctx;
+            profileId = ctx.profileId;
+          }
+        }
+        if (profileId.isNotEmpty) {
+          await _repo!.updateLocale(profileId: profileId, locale: code);
+        }
+      } catch (e) {
+        toast('Could not save language to Supabase: $e', ToastTone.error);
+        return;
+      }
+    }
+    toast('${AppL10n.t(code, 'settings.lang_saved')}: $label');
+  }
+
+  /// Creates a new Pitch Owner tenant workspace via PostgreSQL `public.create_tenant`,
+  /// reloads authoritative memberships/permissions, and switches to the new Owner space.
+  Future<void> createTenantWorkspace({
+    required String name,
+    required String slug,
+    String planCode = 'starter',
+  }) async {
+    final cleanName = name.trim();
+    final cleanSlug = slug
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9-]+'), '-')
+        .replaceAll(RegExp(r'-{2,}'), '-')
+        .replaceAll(RegExp(r'^-|-$'), '');
+
+    if (cleanName.length < 2) {
+      throw Exception('Workspace name must be at least 2 characters.');
+    }
+    if (cleanSlug.length < 2) {
+      throw Exception('Workspace URL slug must be at least 2 characters.');
+    }
+    if (!canCreateAnotherTenant) {
+      throw Exception(
+        'Your current plan allows at most $maxOwnedTenants workspace${maxOwnedTenants == 1 ? '' : 's'}. Upgrade to Pro (up to 3) or Business (up to 10) to add another venue.',
+      );
+    }
+
+    if (!_useMockData && _repo != null) {
+      final result = await _repo!.createTenant(
+        name: cleanName,
+        slug: cleanSlug,
+        planCode: planCode,
+      );
+      final createdId = (result['id'] ?? result['tenant_id'] ?? '').toString();
+      if (createdId.isNotEmpty) {
+        _activeTenantId = createdId;
+      }
+      await loadFromSupabase(_repo!);
+      if (createdId.isNotEmpty &&
+          authorizedWorkspaces.any((w) => w.tenantId == createdId)) {
+        _activeTenantId = createdId;
+      }
+      if (canAccessRole(Role.owner)) {
+        _role = Role.owner;
+        _flags = _flags.copyWith(ownerOnboarded: true);
+      }
+      notifyListeners();
+      toast('Workspace "$cleanName" created');
+      return;
+    }
+
+    // Mock / test mode fallback (never used in production builds)
+    final id = newId('t');
+    _tenants = [
+      Tenant(
+        id: id,
+        name: cleanName,
+        owner: cleanSlug,
+        email: _profile.email,
+        city: _profile.city.isNotEmpty ? _profile.city : 'Morocco',
+        plan: PlanId.starter,
+        pitches: 0,
+        bookings: 0,
+        registered: 'Today',
+        status: TenantStatus.active,
+      ),
+      ..._tenants,
+    ];
+    _activeTenantId = id;
+    _business = _business.copyWith(name: cleanName);
+    _flags = _flags.copyWith(ownerOnboarded: true);
+    _role = Role.owner;
+    notifyListeners();
+    toast('Workspace "$cleanName" created');
+  }
+
+  /// Accepts a staff invitation token via PostgreSQL `public.accept_tenant_invitation`,
+  /// reloads authoritative tenant permissions, and switches into the Staff space.
+  Future<void> acceptStaffInvitation(String token) async {
+    final cleanToken = token.trim();
+    if (cleanToken.isEmpty) {
+      throw Exception('Please enter your staff invitation code.');
+    }
+
+    if (!_useMockData && _repo != null) {
+      final result = await _repo!.acceptTenantInvitation(cleanToken);
+      final joinedTenantId = (result['tenant_id'] ?? '').toString();
+      if (joinedTenantId.isNotEmpty) {
+        _activeTenantId = joinedTenantId;
+      }
+      await loadFromSupabase(_repo!);
+      if (joinedTenantId.isNotEmpty &&
+          authorizedWorkspaces.any((w) => w.tenantId == joinedTenantId)) {
+        _activeTenantId = joinedTenantId;
+      }
+      if (canAccessRole(Role.staff)) {
+        _role = Role.staff;
+        _flags = _flags.copyWith(staffAuthed: true);
+      }
+      notifyListeners();
+      toast('Joined staff workspace');
+      return;
+    }
+
+    // Mock / test mode fallback
+    _flags = _flags.copyWith(staffAuthed: true);
+    _role = Role.staff;
+    notifyListeners();
+    toast('Joined staff workspace');
+  }
+
+  static String _dbRoleForStaffRole(StaffRole r) => switch (r) {
+        StaffRole.manager => 'manager',
+        StaffRole.receptionist => 'receptionist',
+        StaffRole.groundskeeper => 'staff',
+      };
+
+  static String _dbPermForPermKey(PermKey k) => switch (k) {
+        PermKey.bookings => 'view_bookings',
+        PermKey.requests => 'manage_bookings',
+        PermKey.walkins => 'create_walkin_bookings',
+        PermKey.checkin => 'record_attendance',
+        PermKey.revenue => 'view_reports',
+        PermKey.settings => 'manage_settings',
+      };
+
+  /// Creates a hashed single-use staff invitation in PostgreSQL (enforcing seat limits),
+  /// triggers the `send-staff-invitation` Edge Function email, and returns the universal link.
+  Future<PendingTenantInvitation> inviteStaffMember({
+    required String email,
+    required StaffRole role,
+    String? baseUrl,
+  }) async {
+    final cleanEmail = email.trim().toLowerCase();
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(cleanEmail)) {
+      throw Exception('Enter a valid email address.');
+    }
+    final seatLimit = planById(_plan.id).staff;
+    if (seatLimit < 90 && usedStaffSeats >= seatLimit) {
+      throw Exception(
+        'Staff seat limit reached ($usedStaffSeats / $seatLimit). Upgrade your plan to invite more staff.',
+      );
+    }
+
+    final dbRole = _dbRoleForStaffRole(role);
+    final origin = (baseUrl != null && baseUrl.trim().isNotEmpty)
+        ? baseUrl.trim().replaceAll(RegExp(r'/+$'), '')
+        : 'https://sirt3lb.app';
+
+    if (!_useMockData && _repo != null) {
+      final res = await _repo!.createTenantInvitation(
+        tenantId: _activeTenantId,
+        email: cleanEmail,
+        role: dbRole,
+      );
+      final invId = (res['invitation_id'] ?? '').toString();
+      final rawToken = (res['invitation_token'] ?? '').toString();
+      final expiresRaw = res['invitation_expires_at']?.toString();
+      final fallbackUrl =
+          '$origin/invite/${Uri.encodeComponent(rawToken)}';
+
+      // Trigger branded email delivery via Edge Function (gracefully falls back to shareable link)
+      final emailRes = await _repo!.sendStaffInvitationEmail(
+        tenantId: _activeTenantId,
+        email: cleanEmail,
+        role: dbRole,
+        invitationToken: rawToken,
+        invitationExpiresAt: expiresRaw,
+        baseUrl: origin,
+      );
+      final inviteUrl = (emailRes['invite_url']?.toString().isNotEmpty ?? false)
+          ? emailRes['invite_url'].toString()
+          : fallbackUrl;
+
+      final created = PendingTenantInvitation(
+        id: invId,
+        email: cleanEmail,
+        role: role,
+        status: 'pending',
+        expiresAt: expiresRaw != null ? DateTime.tryParse(expiresRaw) : null,
+        createdAt: DateTime.now(),
+        inviteUrl: inviteUrl,
+        rawToken: rawToken,
+      );
+
+      try {
+        _pendingInvitations =
+            await _repo!.listTenantInvitations(_activeTenantId);
+      } catch (_) {
+        _pendingInvitations = [created, ..._pendingInvitations];
+      }
+      notifyListeners();
+      toast(
+        emailRes['email_sent'] == true
+            ? 'Invitation email sent to $cleanEmail'
+            : 'Invitation link ready — share with $cleanEmail',
+      );
+      return created;
+    }
+
+    // Mock / test mode fallback
+    final token = 'MOCK-${newId('inv')}';
+    final created = PendingTenantInvitation(
+      id: newId('inv'),
+      email: cleanEmail,
+      role: role,
+      status: 'pending',
+      expiresAt: DateTime.now().add(const Duration(days: 7)),
+      createdAt: DateTime.now(),
+      inviteUrl: '$origin/invite/$token',
+      rawToken: token,
+    );
+    _pendingInvitations = [created, ..._pendingInvitations];
+    notifyListeners();
+    toast('Invitation sent to $cleanEmail');
+    return created;
+  }
+
+  Future<void> revokeStaffInvitation(String invitationId) async {
+    if (!_useMockData && _repo != null) {
+      await _repo!.revokeTenantInvitation(invitationId);
+    }
+    _pendingInvitations =
+        _pendingInvitations.where((i) => i.id != invitationId).toList();
+    notifyListeners();
+    toast('Invitation revoked', ToastTone.info);
+  }
+
+  Future<InvitationPreview> previewStaffInvitation(String token) async {
+    final cleanToken = token.trim();
+    if (cleanToken.isEmpty) {
+      return const InvitationPreview(
+        tenantName: 'Venue Workspace',
+        role: StaffRole.groundskeeper,
+        status: 'invalid',
+        invitedEmailMasked: '***',
+        emailMatchesCurrentUser: false,
+        defaultPermissions: [],
+      );
+    }
+    if (!_useMockData && _repo != null) {
+      return _repo!.previewTenantInvitation(cleanToken);
+    }
+    // Mock / test mode preview
+    final match = _pendingInvitations
+        .where((i) => i.rawToken == cleanToken)
+        .firstOrNull;
+    if (match == null) {
+      return const InvitationPreview(
+        tenantName: 'Venue Workspace',
+        role: StaffRole.groundskeeper,
+        status: 'invalid',
+        invitedEmailMasked: '***',
+        emailMatchesCurrentUser: false,
+        defaultPermissions: [],
+      );
+    }
+    final defaults = defaultPermissionsForStaffRole(match.role);
+    return InvitationPreview(
+      invitationId: match.id,
+      tenantId: _activeTenantId,
+      tenantName: activeTenant.name,
+      role: match.role,
+      status: 'valid',
+      expiresAt: match.expiresAt,
+      invitedEmailMasked: match.email,
+      emailMatchesCurrentUser:
+          _profile.email.toLowerCase() == match.email.toLowerCase() &&
+              _profile.emailVerified,
+      defaultPermissions: defaults.entries
+          .where((e) => e.value)
+          .map((e) => _dbPermForPermKey(e.key))
+          .toList(),
+    );
+  }
+
+  /// Persists staff role & per-member permission overrides to Supabase (`set_member_role`
+  /// & `set_staff_permission`). Passing `resetToDefaults: true` clears all custom overrides.
+  Future<void> updateStaffMemberPermissions(
+    StaffMember updated, {
+    bool resetToDefaults = false,
+  }) async {
+    if (updated.isOwner) return;
+    final defaults = defaultPermissionsForStaffRole(updated.role);
+    final effective = resetToDefaults
+        ? Map<PermKey, bool>.from(defaults)
+        : Map<PermKey, bool>.from(updated.permissions);
+    final overrides = <PermKey, bool>{};
+    for (final k in PermKey.values) {
+      final val = effective[k] ?? false;
+      final def = defaults[k] ?? false;
+      if (val != def) {
+        overrides[k] = val;
+      }
+    }
+
+    if (!_useMockData && _repo != null) {
+      await _repo!.setMemberRole(updated.id, _dbRoleForStaffRole(updated.role));
+      for (final k in PermKey.values) {
+        final dbPerm = _dbPermForPermKey(k);
+        final overrideVal = overrides.containsKey(k) ? overrides[k] : null;
+        await _repo!.setStaffPermission(
+          memberId: updated.id,
+          permission: dbPerm,
+          isGranted: overrideVal,
+        );
+      }
+      try {
+        _staff = await _repo!.listTenantMembers(_activeTenantId);
+      } catch (_) {}
+      notifyListeners();
+      toast(resetToDefaults
+          ? 'Permissions reset to ${updated.role.label} defaults'
+          : 'Permissions saved');
+      return;
+    }
+
+    final finalMember = updated.copyWith(
+      permissions: effective,
+      customOverrides: overrides,
+    );
+    _staff = _staff.map((m) => m.id == updated.id ? finalMember : m).toList();
+    notifyListeners();
+    toast(resetToDefaults
+        ? 'Permissions reset to ${updated.role.label} defaults'
+        : 'Permissions saved');
+  }
+
+  Future<void> revokeStaffMember(String memberId) async {
+    final target = _staff.where((m) => m.id == memberId).firstOrNull;
+    if (target == null || target.isOwner) return;
+    if (!_useMockData && _repo != null) {
+      await _repo!.revokeTenantMember(memberId);
+      try {
+        _staff = await _repo!.listTenantMembers(_activeTenantId);
+      } catch (_) {}
+      notifyListeners();
+      toast('${target.name} removed from staff', ToastTone.info);
+      return;
+    }
+    _staff = _staff.where((m) => m.id != memberId).toList();
+    notifyListeners();
+    toast('${target.name} removed from staff', ToastTone.info);
+  }
+
+  // ── BOOKING-BASED WEBRTC VOICE CALLING ─────────────────────────────────────
+
+  /// Authoritative client-side visibility check mirroring PostgreSQL
+  /// `public.can_call_booking` / `public.initiate_booking_call`:
+  /// - Pending booking: Owner or Owner-authorized active Staff ONLY. Players CANNOT call.
+  /// - Accepted booking (`confirmed` / `checkedIn`): Player <-> Owner / authorized Staff.
+  /// - Refused / cancelled / completed / noShow: NO calls allowed.
+  bool canActorCallBooking(Booking b, Role actor) {
+    if (!Env.voiceCallsEnabled) return false;
+    final callable = b.status == BookingStatus.confirmed ||
+        b.status == BookingStatus.checkedIn;
+    final pending = b.status == BookingStatus.pending;
+
+    if (actor == Role.player) {
+      return callable;
+    }
+
+    if (actor == Role.owner) {
+      if (!canAccessRole(Role.owner)) return false;
+      if (b.source == BookingSource.walkIn) return false;
+      return pending || callable;
+    }
+
+    if (actor == Role.staff) {
+      if (!canAccessRole(Role.staff)) return false;
+      if (b.source == BookingSource.walkIn) return false;
+      if (!pending && !callable) return false;
+      // Owner operating in Staff view always retains call rights.
+      final ws = activeWorkspace;
+      if (ws?.isOwner == true) return true;
+      final myMemberId = ws?.memberId ?? '';
+      return myMemberId.isNotEmpty &&
+          _tenantCallSettings.isMemberAuthorized(myMemberId);
+    }
+
+    return false;
+  }
+
+  /// Owner-only update of tenant call delegation settings (`owner_only` vs `owner_and_staff`).
+  Future<void> saveTenantCallSettings({
+    required CallDelegationMode mode,
+    required List<String> authorizedMemberIds,
+  }) async {
+    if (!canAccessRole(Role.owner)) {
+      throw Exception('Only the tenant owner can manage call permissions.');
+    }
+    final activeIds = _staff
+        .where((m) =>
+            !m.isOwner &&
+            m.status == StaffStatus.active &&
+            authorizedMemberIds.contains(m.id))
+        .map((m) => m.id)
+        .toList();
+
+    if (!_useMockData && _repo != null && _activeTenantId.isNotEmpty) {
+      _tenantCallSettings = await _repo!.saveTenantCallSettings(
+        tenantId: _activeTenantId,
+        mode: mode,
+        authorizedMemberIds:
+            mode == CallDelegationMode.ownerAndStaff ? activeIds : const [],
+      );
+    } else {
+      _tenantCallSettings = TenantCallSettings(
+        tenantId: _activeTenantId,
+        mode: mode,
+        authorizedMemberIds:
+            mode == CallDelegationMode.ownerAndStaff ? activeIds : const [],
+      );
+    }
+    notifyListeners();
+    toast('Call settings saved');
+  }
+
+  /// Initiates a booking-scoped WebRTC voice call (enforcing booking status &
+  /// delegation rules both client-side and server-side in PostgreSQL).
+  Future<BookingCallSession> startBookingCall({
+    required Booking booking,
+    required Role actor,
+  }) async {
+    if (!canActorCallBooking(booking, actor)) {
+      throw Exception(
+        actor == Role.player && booking.status == BookingStatus.pending
+            ? 'You can call the venue once your booking is accepted.'
+            : 'Voice calling is not allowed for this booking.',
+      );
+    }
+
+    final pitch = maybePitchById(booking.pitchId);
+    final pitchName = pitch?.name ?? 'Football Pitch';
+    final peerName =
+        actor == Role.player ? pitchName : booking.customer.name;
+    final label = '${relDay(booking.date)} · ${booking.time}';
+
+    String callId = newId('call');
+    String callerId = _profile.id;
+    String calleeId = actor == Role.player
+        ? (pitch?.tenantId ?? '')
+        : booking.customer.id;
+    final callerRole = switch (actor) {
+      Role.owner => 'owner',
+      Role.staff => 'staff',
+      _ => 'player',
+    };
+
+    if (!_useMockData && _repo != null) {
+      final row = await _repo!.initiateBookingCall(bookingId: booking.id);
+      callId = (row['id'] ?? callId).toString();
+      callerId = (row['caller_id'] ?? callerId).toString();
+      calleeId = (row['callee_id'] ?? calleeId).toString();
+    }
+
+    _cleanupWebRtc();
+    _webrtc = createWebRtcAudioEngine();
+
+    _activeCall = BookingCallSession(
+      id: callId,
+      bookingId: booking.id,
+      tenantId: pitch?.tenantId ?? _activeTenantId,
+      callerId: callerId,
+      calleeId: calleeId,
+      callerRole: callerRole,
+      peerName: peerName,
+      pitchName: pitchName,
+      bookingLabel: label,
+      status: BookingCallStatus.ringing,
+      isIncoming: false,
+      startedAt: DateTime.now(),
+    );
+    notifyListeners();
+
+    final initRes = await _webrtc!.initialize(
+      iceServers: Env.webrtcIceServers,
+      onIceCandidate: (cand) {
+        if (!_useMockData && _repo != null && _activeCall != null) {
+          unawaited(
+            _repo!
+                .sendBookingCallSignal(
+                  callId: _activeCall!.id,
+                  signalType: 'ice_candidate',
+                  payload: cand,
+                )
+                .catchError((_) {}),
+          );
+        }
+      },
+      onConnectionState: (state) {
+        if (_activeCall != null) {
+          _activeCall = _activeCall!.copyWith(connectionState: state);
+          notifyListeners();
+        }
+      },
+    );
+
+    if (!initRes.ok) {
+      await endActiveCall();
+      throw Exception(
+        initRes.error ?? 'Microphone access is required for voice calls.',
+      );
+    }
+
+    final offer = await _webrtc!.createOffer();
+    if (!_useMockData && _repo != null && offer.ok && offer.sdp != null) {
+      await _repo!.sendBookingCallSignal(
+        callId: callId,
+        signalType: 'offer',
+        payload: {'sdp': offer.sdp, 'type': offer.type ?? 'offer'},
+      );
+      _subscribeActiveCall(callId);
+    }
+
+    return _activeCall!;
+  }
+
+  void _subscribeActiveCall(String callId) {
+    if (_repo == null) return;
+    _repo!.unsubscribeChannel(_callChannel);
+    _callChannel = _repo!.subscribeToCallSignals(
+      callId: callId,
+      onSignal: (sig) async {
+        final sender = sig['sender_id']?.toString();
+        if (sender == _profile.id) return;
+        final type = sig['signal_type']?.toString();
+        final payload = sig['payload'] is Map
+            ? Map<String, dynamic>.from(sig['payload'] as Map)
+            : const <String, dynamic>{};
+        if (type == 'answer' && payload['sdp'] != null) {
+          await _webrtc?.setRemoteAnswer(
+            sdp: payload['sdp'].toString(),
+            type: payload['type']?.toString() ?? 'answer',
+          );
+        } else if (type == 'ice_candidate' && payload.isNotEmpty) {
+          await _webrtc?.addIceCandidate(payload);
+        }
+      },
+      onSessionUpdate: (row) {
+        if (_activeCall == null) return;
+        final nextStatus =
+            BookingCallStatus.fromDb(row['status']?.toString());
+        _activeCall = _activeCall!.copyWith(
+          status: nextStatus,
+          answeredAt: nextStatus == BookingCallStatus.accepted
+              ? DateTime.now()
+              : _activeCall!.answeredAt,
+        );
+        if (nextStatus.isTerminal) {
+          _cleanupWebRtc();
+          _activeCall = null;
+          if (nextStatus == BookingCallStatus.cancelledByBooking) {
+            toast('Call ended because booking was cancelled or refused', ToastTone.info);
+          }
+        }
+        notifyListeners();
+      },
+    );
+  }
+
+  Future<void> acceptIncomingCall() async {
+    final call = _activeCall;
+    if (call == null || call.status != BookingCallStatus.ringing) return;
+    if (!_useMockData && _repo != null) {
+      await _repo!.respondBookingCall(callId: call.id, action: 'accept');
+    }
+    _activeCall = call.copyWith(
+      status: BookingCallStatus.accepted,
+      answeredAt: DateTime.now(),
+    );
+    notifyListeners();
+  }
+
+  Future<void> rejectIncomingCall() async {
+    final call = _activeCall;
+    if (call == null) return;
+    if (!_useMockData && _repo != null) {
+      unawaited(
+        _repo!
+            .respondBookingCall(callId: call.id, action: 'reject')
+            .catchError((_) => const <String, dynamic>{}),
+      );
+    }
+    _cleanupWebRtc();
+    _activeCall = null;
+    notifyListeners();
+  }
+
+  Future<void> endActiveCall() async {
+    final call = _activeCall;
+    if (call == null) return;
+    if (!_useMockData && _repo != null) {
+      unawaited(
+        _repo!
+            .respondBookingCall(callId: call.id, action: 'end')
+            .catchError((_) => const <String, dynamic>{}),
+      );
+    }
+    _cleanupWebRtc();
+    _activeCall = null;
+    notifyListeners();
+  }
+
+  void toggleCallMute() {
+    final call = _activeCall;
+    if (call == null) return;
+    final nextMuted = !call.muted;
+    _webrtc?.setMuted(nextMuted);
+    _activeCall = call.copyWith(muted: nextMuted);
+    notifyListeners();
+  }
+
+  /// Terminates any active/ringing call tied to a booking when that booking
+  /// is refused, cancelled, or expired.
+  void terminateCallsForBooking(String bookingId) {
+    if (_activeCall != null && _activeCall!.bookingId == bookingId) {
+      _cleanupWebRtc();
+      _activeCall = null;
+      toast('Call ended · booking is no longer active', ToastTone.info);
+      notifyListeners();
+    }
+  }
+
+  void _cleanupWebRtc() {
+    _repo?.unsubscribeChannel(_callChannel);
+    _callChannel = null;
+    _webrtc?.hangup();
+    _webrtc = null;
   }
 
   void setPlan(PlanId id, BillingCycle billing) {
@@ -814,13 +2090,13 @@ class AppStore extends ChangeNotifier {
     _business = _business.copyWith(
       name: target.name,
       city: target.city,
-      phone: target.phone,
-      address: target.id == 't1'
-          ? 'Bd de la Corniche, Ain Diab'
-          : 'Av. Fal Ould Oumeir, Agdal',
+      email: target.email,
     );
     toast('Switched workspace to ${target.name}', ToastTone.info);
     notifyListeners();
+    if (!_useMockData && _repo != null) {
+      unawaited(loadFromSupabase(_repo!));
+    }
   }
 
   // ── Arrival Verification (QR + PIN) ─────────────────────────────────────────
@@ -1106,7 +2382,7 @@ class AppStore extends ChangeNotifier {
       return checkedInBooking!;
     }).toList();
 
-    if (b.customer.id == seedMe.id) {
+    if (b.customer.id == _profile.id) {
       _notify(
         audience: NoticeAudience.player,
         type: NoticeType.checkin,
@@ -1272,6 +2548,17 @@ class AppStore extends ChangeNotifier {
       decision == DisputeStatus.accepted ? ToastTone.success : ToastTone.info,
     );
     notifyListeners();
+    if (!_useMockData && _repo != null) {
+      final dbDecision =
+          decision == DisputeStatus.accepted ? 'accepted' : 'rejected';
+      unawaited(
+        _repo!.resolveAttendanceDispute(
+          disputeId: disputeId,
+          decision: dbDecision,
+          note: cleanNote,
+        ),
+      );
+    }
   }
 
   PlayerReliability reliabilityForPlayer({
@@ -1280,6 +2567,11 @@ class AppStore extends ChangeNotifier {
   }) {
     final targetId = playerId ?? _profile.id;
     final targetName = playerName ?? _profile.name;
+    if (!_useMockData &&
+        _serverReliability != null &&
+        (playerId == null || playerId == _profile.id)) {
+      return _serverReliability!;
+    }
     final mine = _bookings
         .where((b) =>
             b.customer.id == targetId || b.customer.name == targetName)

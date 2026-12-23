@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'app.dart';
@@ -8,6 +9,7 @@ import 'core/supabase/supabase_service.dart';
 import 'data/models.dart';
 import 'data/repositories/device_repository.dart';
 import 'data/repositories/profile_repository.dart';
+import 'data/repositories/supabase_marketplace_repository.dart';
 import 'state/app_store.dart';
 
 Future<void> main() async {
@@ -61,6 +63,7 @@ class _PlaygroundRootState extends State<PlaygroundRoot> {
   late final ProfileRepository _profileRepo;
   late final DeviceRepository _deviceRepo;
   late final FcmService _fcmService;
+  SupabaseMarketplaceRepository? _marketRepo;
 
   late final bool _ownsStore;
   late final bool _ownsClerk;
@@ -81,8 +84,45 @@ class _PlaygroundRootState extends State<PlaygroundRoot> {
         createDefaultDeviceRepository(profileRepository: _profileRepo);
     _fcmService = widget.fcmService ??
         FcmService(deviceRepository: _deviceRepo);
+    if (SupabaseService.isInitialized && !Env.useMockData) {
+      _marketRepo = SupabaseMarketplaceRepository(
+        client: SupabaseService.client,
+      );
+    }
 
     _wireServices();
+    _clerkAuth.addListener(_onClerkAuthChanged);
+    _restorePersistedSession();
+  }
+
+  void _onClerkAuthChanged() {
+    if (!mounted) return;
+    final user = _clerkAuth.user;
+    if (user != null && user.canAccessApp && !_store.flags.playerAuthed) {
+      _restorePersistedSession();
+    } else if (user == null && _store.flags.playerAuthed) {
+      _store.clearSessionData();
+    }
+  }
+
+  void _restorePersistedSession() {
+    final user = _clerkAuth.user;
+    if (user == null || !user.canAccessApp) return;
+
+    _store.setProfile(
+      _store.profile.copyWith(
+        clerkUserId: user.clerkUserId,
+        username: user.username,
+        avatarUrl: user.avatarUrl,
+        name: user.displayName ?? _store.profile.name,
+        email: user.email ?? _store.profile.email,
+        emailVerified: user.emailVerified,
+      ),
+    );
+    _store.setFlag(playerAuthed: true);
+
+    // Sync profile and bind FCM token in background without blocking startup.
+    unawaited(_clerkAuth.onAuthenticatedSync?.call(user));
   }
 
   void _wireServices() {
@@ -113,9 +153,7 @@ class _PlaygroundRootState extends State<PlaygroundRoot> {
             avatarUrl: synced.avatarUrl ?? user.avatarUrl,
             name: synced.displayName ?? user.displayName ?? _store.profile.name,
             email: synced.email ?? user.email ?? _store.profile.email,
-            phone: synced.phoneNumber ?? user.phoneNumber ?? _store.profile.phone,
             emailVerified: synced.emailVerified,
-            phoneVerified: synced.phoneVerified,
           ),
         );
       } catch (_) {
@@ -126,14 +164,15 @@ class _PlaygroundRootState extends State<PlaygroundRoot> {
             avatarUrl: user.avatarUrl,
             name: user.displayName ?? _store.profile.name,
             email: user.email ?? _store.profile.email,
-            phone: user.phoneNumber ?? _store.profile.phone,
             emailVerified: user.emailVerified,
-            phoneVerified: user.phoneVerified,
           ),
         );
       }
 
       if (user.canAccessApp) {
+        if (_marketRepo != null) {
+          unawaited(_store.loadFromSupabase(_marketRepo!));
+        }
         try {
           await _fcmService.bindAuthenticatedUser(user);
         } catch (_) {
@@ -143,6 +182,7 @@ class _PlaygroundRootState extends State<PlaygroundRoot> {
     };
 
     _clerkAuth.onBeforeSignOut = (user) async {
+      _store.clearSessionData();
       try {
         await _fcmService.unbindOnSignOut(user);
       } catch (_) {}
@@ -151,6 +191,7 @@ class _PlaygroundRootState extends State<PlaygroundRoot> {
 
   @override
   void dispose() {
+    _clerkAuth.removeListener(_onClerkAuthChanged);
     if (_ownsFcm) _fcmService.dispose();
     if (_ownsClerk) _clerkAuth.dispose();
     if (_ownsStore) _store.dispose();
@@ -166,6 +207,7 @@ class _PlaygroundRootState extends State<PlaygroundRoot> {
         Provider<ProfileRepository>.value(value: _profileRepo),
         Provider<DeviceRepository>.value(value: _deviceRepo),
         ChangeNotifierProvider<FcmService>.value(value: _fcmService),
+        Provider<SupabaseMarketplaceRepository?>.value(value: _marketRepo),
       ],
       child: const PlaygroundApp(),
     );

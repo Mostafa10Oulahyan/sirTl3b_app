@@ -137,8 +137,39 @@ class Pitch {
   final String tenantId;
   final double x;
   final double y;
-  final String phone;
+  final double? lat;
+  final double? lng;
   final int? submittedAt;
+
+  static const Map<String, (double lat, double lng)> _cityCenters = {
+    'Casablanca': (33.5731, -7.5898),
+    'Rabat': (34.0209, -6.8416),
+    'Marrakech': (31.6295, -7.9811),
+    'Tangier': (35.7595, -5.8340),
+    'Tanger': (35.7595, -5.8340),
+    'Tetouan': (35.5889, -5.3626),
+    'Fes': (34.0181, -5.0078),
+    'Agadir': (30.4278, -9.5981),
+    'Meknes': (33.8935, -5.5547),
+    'Oujda': (34.6814, -1.9086),
+    'Kenitra': (34.2610, -6.5802),
+  };
+
+  /// Authoritative latitude from Supabase `pitches.latitude` when available,
+  /// otherwise derived smoothly from the pitch's city center + relative offset.
+  double get resolvedLat {
+    if (lat != null && lat! >= -90 && lat! <= 90 && lat != 0) return lat!;
+    final base = _cityCenters[city] ?? (33.5731, -7.5898);
+    return base.$1 + ((50.0 - y) * 0.0012);
+  }
+
+  /// Authoritative longitude from Supabase `pitches.longitude` when available,
+  /// otherwise derived smoothly from the pitch's city center + relative offset.
+  double get resolvedLng {
+    if (lng != null && lng! >= -180 && lng! <= 180 && lng != 0) return lng!;
+    final base = _cityCenters[city] ?? (33.5731, -7.5898);
+    return base.$2 + ((x - 50.0) * 0.0015);
+  }
 
   const Pitch({
     required this.id,
@@ -164,7 +195,8 @@ class Pitch {
     required this.tenantId,
     required this.x,
     required this.y,
-    required this.phone,
+    this.lat,
+    this.lng,
     this.submittedAt,
   });
 
@@ -192,7 +224,8 @@ class Pitch {
     String? tenantId,
     double? x,
     double? y,
-    String? phone,
+    double? lat,
+    double? lng,
     int? submittedAt,
   }) {
     return Pitch(
@@ -219,7 +252,8 @@ class Pitch {
       tenantId: tenantId ?? this.tenantId,
       x: x ?? this.x,
       y: y ?? this.y,
-      phone: phone ?? this.phone,
+      lat: lat ?? this.lat,
+      lng: lng ?? this.lng,
       submittedAt: submittedAt ?? this.submittedAt,
     );
   }
@@ -227,12 +261,12 @@ class Pitch {
 
 class BookingCustomer {
   final String name;
-  final String phone;
+  final String email;
   final String id;
 
   const BookingCustomer({
     required this.name,
-    required this.phone,
+    this.email = '',
     required this.id,
   });
 }
@@ -382,37 +416,251 @@ class Notice {
   }
 }
 
+/// Canonical default permissions for the three predefined Staff roles.
+/// Owner-only capabilities (subscription/billing, ownership transfer, staff admin)
+/// are NEVER included in Staff defaults or toggles.
+Map<PermKey, bool> defaultPermissionsForStaffRole(StaffRole role) =>
+    switch (role) {
+      StaffRole.manager => const {
+          PermKey.bookings: true,
+          PermKey.requests: true,
+          PermKey.walkins: true,
+          PermKey.checkin: true,
+          PermKey.revenue: true,
+          PermKey.settings: false,
+        },
+      StaffRole.receptionist => const {
+          PermKey.bookings: true,
+          PermKey.requests: true,
+          PermKey.walkins: true,
+          PermKey.checkin: true,
+          PermKey.revenue: false,
+          PermKey.settings: false,
+        },
+      StaffRole.groundskeeper => const {
+          PermKey.bookings: true,
+          PermKey.requests: false,
+          PermKey.walkins: false,
+          PermKey.checkin: false,
+          PermKey.revenue: false,
+          PermKey.settings: false,
+        },
+    };
+
 class StaffMember {
   final String id;
   final String name;
-  final String phone;
+  final String email;
   final StaffRole role;
   final StaffStatus status;
   final Map<PermKey, bool> permissions;
+  final bool isOwner;
+  final Map<PermKey, bool> customOverrides;
 
   const StaffMember({
     required this.id,
     required this.name,
-    required this.phone,
+    required this.email,
     required this.role,
     required this.status,
     required this.permissions,
+    this.isOwner = false,
+    this.customOverrides = const {},
   });
 
   StaffMember copyWith({
     String? name,
-    String? phone,
+    String? email,
     StaffRole? role,
     StaffStatus? status,
     Map<PermKey, bool>? permissions,
+    bool? isOwner,
+    Map<PermKey, bool>? customOverrides,
   }) {
     return StaffMember(
       id: id,
       name: name ?? this.name,
-      phone: phone ?? this.phone,
+      email: email ?? this.email,
       role: role ?? this.role,
       status: status ?? this.status,
       permissions: permissions ?? this.permissions,
+      isOwner: isOwner ?? this.isOwner,
+      customOverrides: customOverrides ?? this.customOverrides,
+    );
+  }
+}
+
+class PendingTenantInvitation {
+  final String id;
+  final String email;
+  final StaffRole role;
+  final String status;
+  final DateTime? expiresAt;
+  final DateTime? createdAt;
+  final String? inviteUrl;
+  final String? rawToken;
+
+  const PendingTenantInvitation({
+    required this.id,
+    required this.email,
+    required this.role,
+    this.status = 'pending',
+    this.expiresAt,
+    this.createdAt,
+    this.inviteUrl,
+    this.rawToken,
+  });
+}
+
+class InvitationPreview {
+  final String? invitationId;
+  final String? tenantId;
+  final String tenantName;
+  final StaffRole role;
+  final String status; // valid | expired | revoked | accepted | invalid
+  final DateTime? expiresAt;
+  final String invitedEmailMasked;
+  final bool emailMatchesCurrentUser;
+  final List<String> defaultPermissions;
+
+  const InvitationPreview({
+    this.invitationId,
+    this.tenantId,
+    required this.tenantName,
+    required this.role,
+    required this.status,
+    this.expiresAt,
+    required this.invitedEmailMasked,
+    required this.emailMatchesCurrentUser,
+    required this.defaultPermissions,
+  });
+
+  bool get isValid => status == 'valid';
+}
+
+enum CallDelegationMode {
+  ownerOnly('owner_only'),
+  ownerAndStaff('owner_and_staff');
+
+  const CallDelegationMode(this.dbValue);
+  final String dbValue;
+
+  static CallDelegationMode fromDb(String? v) =>
+      v == 'owner_and_staff' ? ownerAndStaff : ownerOnly;
+}
+
+class TenantCallSettings {
+  final String tenantId;
+  final CallDelegationMode mode;
+  final List<String> authorizedMemberIds;
+
+  const TenantCallSettings({
+    this.tenantId = '',
+    this.mode = CallDelegationMode.ownerOnly,
+    this.authorizedMemberIds = const [],
+  });
+
+  bool isMemberAuthorized(String memberId) =>
+      mode == CallDelegationMode.ownerAndStaff &&
+      authorizedMemberIds.contains(memberId);
+
+  TenantCallSettings copyWith({
+    String? tenantId,
+    CallDelegationMode? mode,
+    List<String>? authorizedMemberIds,
+  }) {
+    return TenantCallSettings(
+      tenantId: tenantId ?? this.tenantId,
+      mode: mode ?? this.mode,
+      authorizedMemberIds: authorizedMemberIds ?? this.authorizedMemberIds,
+    );
+  }
+}
+
+enum BookingCallStatus {
+  ringing('ringing'),
+  accepted('accepted'),
+  rejected('rejected'),
+  ended('ended'),
+  missed('missed'),
+  cancelledByBooking('cancelled_by_booking');
+
+  const BookingCallStatus(this.dbValue);
+  final String dbValue;
+
+  bool get isTerminal =>
+      this == rejected ||
+      this == ended ||
+      this == missed ||
+      this == cancelledByBooking;
+
+  static BookingCallStatus fromDb(String? v) => switch (v) {
+        'accepted' => accepted,
+        'rejected' => rejected,
+        'ended' => ended,
+        'missed' => missed,
+        'cancelled_by_booking' => cancelledByBooking,
+        _ => ringing,
+      };
+}
+
+class BookingCallSession {
+  final String id;
+  final String bookingId;
+  final String tenantId;
+  final String callerId;
+  final String calleeId;
+  final String callerRole; // 'player' | 'owner' | 'staff'
+  final String peerName;
+  final String pitchName;
+  final String bookingLabel;
+  final BookingCallStatus status;
+  final bool isIncoming;
+  final bool muted;
+  final DateTime startedAt;
+  final DateTime? answeredAt;
+  final String? connectionState;
+
+  const BookingCallSession({
+    required this.id,
+    required this.bookingId,
+    required this.tenantId,
+    required this.callerId,
+    required this.calleeId,
+    required this.callerRole,
+    required this.peerName,
+    required this.pitchName,
+    required this.bookingLabel,
+    required this.status,
+    this.isIncoming = false,
+    this.muted = false,
+    required this.startedAt,
+    this.answeredAt,
+    this.connectionState,
+  });
+
+  BookingCallSession copyWith({
+    BookingCallStatus? status,
+    bool? muted,
+    DateTime? answeredAt,
+    String? connectionState,
+  }) {
+    return BookingCallSession(
+      id: id,
+      bookingId: bookingId,
+      tenantId: tenantId,
+      callerId: callerId,
+      calleeId: calleeId,
+      callerRole: callerRole,
+      peerName: peerName,
+      pitchName: pitchName,
+      bookingLabel: bookingLabel,
+      status: status ?? this.status,
+      isIncoming: isIncoming,
+      muted: muted ?? this.muted,
+      startedAt: startedAt,
+      answeredAt: answeredAt ?? this.answeredAt,
+      connectionState: connectionState ?? this.connectionState,
     );
   }
 }
@@ -422,7 +670,6 @@ class Tenant {
   final String name;
   final String owner;
   final String email;
-  final String phone;
   final String city;
   final PlanId plan;
   final int pitches;
@@ -435,7 +682,6 @@ class Tenant {
     required this.name,
     required this.owner,
     required this.email,
-    required this.phone,
     required this.city,
     required this.plan,
     required this.pitches,
@@ -453,7 +699,6 @@ class Tenant {
       name: name,
       owner: owner,
       email: email,
-      phone: phone,
       city: city,
       plan: plan ?? this.plan,
       pitches: pitches,
@@ -471,6 +716,7 @@ class PlanInfo {
   final String tagline;
   final int pitches;
   final int staff;
+  final int maxTenants;
   final List<String> features;
 
   const PlanInfo({
@@ -480,6 +726,7 @@ class PlanInfo {
     required this.tagline,
     required this.pitches,
     required this.staff,
+    this.maxTenants = 1,
     required this.features,
   });
 }
@@ -572,12 +819,14 @@ class PlayerProfile {
   final String? username;
   final String? avatarUrl;
   final String name;
-  final String phone;
   final String email;
   final bool emailVerified;
-  final bool phoneVerified;
   final String city;
   final String position;
+  final String? bio;
+  final String? preferredFormat;
+  final String visibility;
+  final String locale;
 
   const PlayerProfile({
     required this.id,
@@ -585,27 +834,31 @@ class PlayerProfile {
     this.username,
     this.avatarUrl,
     required this.name,
-    required this.phone,
     required this.email,
     this.emailVerified = true,
-    this.phoneVerified = true,
     required this.city,
     required this.position,
+    this.bio,
+    this.preferredFormat,
+    this.visibility = 'public',
+    this.locale = 'en',
   });
 
-  bool get canAccessApp => emailVerified || phoneVerified;
+  bool get canAccessApp => emailVerified;
 
   PlayerProfile copyWith({
     String? clerkUserId,
     String? username,
     String? avatarUrl,
     String? name,
-    String? phone,
     String? email,
     bool? emailVerified,
-    bool? phoneVerified,
     String? city,
     String? position,
+    String? bio,
+    String? preferredFormat,
+    String? visibility,
+    String? locale,
   }) {
     return PlayerProfile(
       id: id,
@@ -613,19 +866,21 @@ class PlayerProfile {
       username: username ?? this.username,
       avatarUrl: avatarUrl ?? this.avatarUrl,
       name: name ?? this.name,
-      phone: phone ?? this.phone,
       email: email ?? this.email,
       emailVerified: emailVerified ?? this.emailVerified,
-      phoneVerified: phoneVerified ?? this.phoneVerified,
       city: city ?? this.city,
       position: position ?? this.position,
+      bio: bio ?? this.bio,
+      preferredFormat: preferredFormat ?? this.preferredFormat,
+      visibility: visibility ?? this.visibility,
+      locale: locale ?? this.locale,
     );
   }
 }
 
 class BusinessSettingsData {
   final String name;
-  final String phone;
+  final String email;
   final String city;
   final String address;
   final bool autoAccept;
@@ -633,7 +888,7 @@ class BusinessSettingsData {
 
   const BusinessSettingsData({
     required this.name,
-    required this.phone,
+    required this.email,
     required this.city,
     required this.address,
     required this.autoAccept,
@@ -642,7 +897,7 @@ class BusinessSettingsData {
 
   BusinessSettingsData copyWith({
     String? name,
-    String? phone,
+    String? email,
     String? city,
     String? address,
     bool? autoAccept,
@@ -650,7 +905,7 @@ class BusinessSettingsData {
   }) {
     return BusinessSettingsData(
       name: name ?? this.name,
-      phone: phone ?? this.phone,
+      email: email ?? this.email,
       city: city ?? this.city,
       address: address ?? this.address,
       autoAccept: autoAccept ?? this.autoAccept,
@@ -668,12 +923,14 @@ class PlanSelection {
 
 class AppFlags {
   final bool playerAuthed;
+  final bool playerProfileCompleted;
   final bool ownerOnboarded;
   final bool staffAuthed;
   final bool adminAuthed;
 
   const AppFlags({
     this.playerAuthed = false,
+    this.playerProfileCompleted = true,
     this.ownerOnboarded = false,
     this.staffAuthed = false,
     this.adminAuthed = false,
@@ -681,12 +938,15 @@ class AppFlags {
 
   AppFlags copyWith({
     bool? playerAuthed,
+    bool? playerProfileCompleted,
     bool? ownerOnboarded,
     bool? staffAuthed,
     bool? adminAuthed,
   }) {
     return AppFlags(
       playerAuthed: playerAuthed ?? this.playerAuthed,
+      playerProfileCompleted:
+          playerProfileCompleted ?? this.playerProfileCompleted,
       ownerOnboarded: ownerOnboarded ?? this.ownerOnboarded,
       staffAuthed: staffAuthed ?? this.staffAuthed,
       adminAuthed: adminAuthed ?? this.adminAuthed,
@@ -732,13 +992,13 @@ class PlayerAppSettings {
 
 class ExtraCustomer {
   final String name;
-  final String phone;
+  final String email;
   final int visits;
   final String last;
 
   const ExtraCustomer({
     required this.name,
-    required this.phone,
+    required this.email,
     required this.visits,
     required this.last,
   });

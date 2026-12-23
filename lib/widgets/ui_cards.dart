@@ -73,8 +73,8 @@ class PitchCard extends StatelessWidget {
           children: [
             ClipRRect(
               borderRadius: BorderRadius.circular(12),
-              child: Image.asset(
-                pitch.images.first,
+              child: PitchPhoto(
+                source: pitch.images.firstOrNull,
                 width: 96,
                 height: 88,
                 fit: BoxFit.cover,
@@ -181,7 +181,7 @@ class PitchCard extends StatelessWidget {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                Image.asset(pitch.images.first, fit: BoxFit.cover),
+                PitchPhoto(source: pitch.images.firstOrNull, fit: BoxFit.cover),
                 Container(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
@@ -751,7 +751,7 @@ class _SuccessMarkState extends State<SuccessMark>
         children: [
           AnimatedBuilder(
             animation: _ctrl,
-            builder: (_, __) {
+            builder: (_, _) {
               final v = _ctrl.value;
               return Container(
                 width: widget.size + 28 * v,
@@ -820,7 +820,7 @@ class _SkeletonState extends State<Skeleton>
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: _ctrl,
-      builder: (_, __) {
+      builder: (_, _) {
         return Container(
           height: widget.height,
           width: widget.width,
@@ -958,8 +958,10 @@ class PgTabBar<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     final bottom = MediaQuery.of(context).padding.bottom;
     return Container(
-      height: 76 + (bottom > 0 ? bottom * 0.5 : 0),
-      padding: EdgeInsets.fromLTRB(8, 6, 8, bottom > 0 ? bottom * 0.5 + 8 : 12),
+      constraints: BoxConstraints(
+        minHeight: 72 + (bottom > 0 ? bottom * 0.5 : 0),
+      ),
+      padding: EdgeInsets.fromLTRB(8, 6, 8, bottom > 0 ? bottom * 0.5 + 8 : 10),
       decoration: BoxDecoration(
         color: AppColors.ink.withValues(alpha: 0.95),
         border: const Border(top: BorderSide(color: AppColors.line)),

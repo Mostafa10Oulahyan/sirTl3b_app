@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import '../../core/auth/clerk_auth_service.dart';
+import '../../core/i18n/app_l10n.dart';
+import '../../core/location/location_service.dart';
 import '../../core/theme/tokens.dart';
 import '../../core/utils/format.dart';
 import '../../data/models.dart';
@@ -69,7 +73,8 @@ PlayerStatsData computePlayerStats(AppStore s) {
   final mine = playerBookingsOf(s);
   final completed =
       mine.where((b) => b.status == BookingStatus.completed).toList();
-  final games = _baseGames + completed.length;
+  final baseOffset = s.isProductionMode ? 0 : _baseGames;
+  final games = baseOffset + completed.length;
   final myReviews =
       s.reviews.where((r) => r.author == s.profile.name).length;
   final xp = games * 100 + myReviews * 50;
@@ -86,13 +91,16 @@ PlayerStatsData computePlayerStats(AppStore s) {
   final curLevel = levels[li];
   final nextLevel = li + 1 < levels.length ? levels[li + 1] : null;
 
-  final citySet = {
-    ...completed.map((b) => s.pitchById(b.pitchId).city),
-    'Casablanca',
+  final citySet = <String>{
+    for (final b in completed)
+      if (s.maybePitchById(b.pitchId)?.city != null)
+        s.maybePitchById(b.pitchId)!.city,
+    if (!s.isProductionMode) 'Casablanca',
   };
-  final atlas = 3 + completed.where((b) => b.pitchId == 'p1').length;
-  final night =
-      3 + completed.where((b) => hourOf(b.time) >= 21).length;
+  final atlas = (s.isProductionMode ? 0 : 3) +
+      completed.where((b) => b.pitchId == 'p1').length;
+  final night = (s.isProductionMode ? 0 : 3) +
+      completed.where((b) => hourOf(b.time) >= 21).length;
 
   final achievements = [
     AchievementItem(
@@ -151,12 +159,12 @@ PlayerStatsData computePlayerStats(AppStore s) {
       cur: myReviews,
       target: 3,
     ),
-    const AchievementItem(
+    AchievementItem(
       id: 'streak',
       icon: LucideIcons.flame,
       name: 'On Fire',
       desc: 'Play 4 weeks in a row',
-      cur: 4,
+      cur: s.isProductionMode ? 0 : 4,
       target: 4,
     ),
   ];
@@ -231,13 +239,15 @@ class ProfileTab extends StatelessWidget {
                           name: s.profile.name,
                           size: 88,
                           tone: AvatarTone.lime,
+                          imageUrl: s.profile.avatarUrl,
+                          imageBytes: s.localAvatarBytes,
                         ),
                       ),
                       Positioned(
                         right: 0,
                         bottom: 0,
                         child: GestureDetector(
-                          onTap: () => s.toast('Photo updated'),
+                          onTap: () => ctx.nav.push('editProfile'),
                           child: Container(
                             width: 32,
                             height: 32,
@@ -277,15 +287,31 @@ class ProfileTab extends StatelessWidget {
                         color: AppColors.muted,
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        '${s.profile.city} · ${s.profile.position} · Since 2024',
-                        style: const TextStyle(
-                          fontSize: 14,
-                          color: AppColors.muted,
+                      Flexible(
+                        child: Text(
+                          '${s.profile.city} · ${s.profile.position}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            color: AppColors.muted,
+                          ),
                         ),
                       ),
                     ],
                   ),
+                  if (s.profile.bio != null &&
+                      s.profile.bio!.trim().isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      s.profile.bio!.trim(),
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        height: 1.4,
+                        color: AppColors.fg,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
@@ -335,50 +361,6 @@ class ProfileTab extends StatelessWidget {
                           ],
                         ),
                       ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: s.profile.phoneVerified
-                              ? AppColors.lime.withValues(alpha: 0.12)
-                              : AppColors.surface,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: s.profile.phoneVerified
-                                ? AppColors.lime.withValues(alpha: 0.35)
-                                : AppColors.line,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              s.profile.phoneVerified
-                                  ? LucideIcons.shieldCheck
-                                  : LucideIcons.smartphone,
-                              size: 12,
-                              color: s.profile.phoneVerified
-                                  ? AppColors.lime
-                                  : AppColors.muted,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              s.profile.phoneVerified
-                                  ? 'Phone verified'
-                                  : 'Phone unverified',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: s.profile.phoneVerified
-                                    ? AppColors.lime
-                                    : AppColors.muted,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
                     ],
                   ),
                 ],
@@ -397,7 +379,10 @@ class ProfileTab extends StatelessWidget {
             ),
             child: Row(
               children: [
-                _statCol('${st.mine.length + 20}', 'Bookings'),
+                _statCol(
+                  '${s.isProductionMode ? st.mine.length : st.mine.length + 20}',
+                  'Bookings',
+                ),
                 Container(width: 1, height: 34, color: AppColors.line),
                 _statCol('${st.games}', 'Games played'),
                 Container(width: 1, height: 34, color: AppColors.line),
@@ -508,7 +493,7 @@ class ProfileTab extends StatelessWidget {
           ),
         ),
         Section(
-          title: 'Account',
+          title: AppL10n.of(context)('settings.account'),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             child: PgCard(
@@ -517,35 +502,37 @@ class ProfileTab extends StatelessWidget {
                 children: [
                   ListRow(
                     icon: LucideIcons.user,
-                    title: 'Edit profile',
-                    subtitle: s.profile.phone,
+                    title: AppL10n.of(context)('profile.edit'),
+                    subtitle: s.profile.email,
                     onTap: () => ctx.nav.push('editProfile'),
                   ),
                   ListRow(
                     icon: LucideIcons.bell,
-                    title: 'Notifications',
+                    title: AppL10n.of(context)('profile.notifications'),
                     onTap: () => ctx.nav.push('notifications'),
                   ),
                   ListRow(
                     icon: LucideIcons.settings,
-                    title: 'Settings',
-                    subtitle: 'Language, privacy, account',
+                    title: AppL10n.of(context)('profile.settings'),
+                    subtitle: AppL10n.labelFor(s.localeCode),
                     onTap: () => ctx.nav.push('settings'),
                   ),
                   ListRow(
                     icon: LucideIcons.building2,
-                    title: 'Switch to Owner workspace',
-                    subtitle: s.activeTenant.name,
-                    onTap: () => s.go(Role.owner, 'dashboard'),
+                    title: AppL10n.of(context)('profile.spaces'),
+                    subtitle: s.authorizedWorkspaces.isNotEmpty
+                        ? '${s.activeTenant.name} · ${AppL10n.of(context)('spaces.title')}'
+                        : AppL10n.of(context)('profile.spaces_sub_empty'),
+                    onTap: () => showWorkspaceSwitcherSheet(context),
                   ),
                   ListRow(
                     icon: LucideIcons.circleHelp,
-                    title: 'Help & support',
+                    title: AppL10n.of(context)('profile.help'),
                     onTap: () => s.toast('Support chat opened', ToastTone.info),
                   ),
                   ListRow(
                     icon: LucideIcons.logOut,
-                    title: 'Sign out',
+                    title: AppL10n.of(context)('profile.sign_out'),
                     danger: true,
                     isLast: true,
                     right: const SizedBox.shrink(),
@@ -553,8 +540,8 @@ class ProfileTab extends StatelessWidget {
                       context: context,
                       title: 'Sign out?',
                       body:
-                          'You can sign back in anytime with Clerk (email, Google, or SMS OTP).',
-                      confirmLabel: 'Sign out',
+                          'You can sign back in anytime with Clerk (email/password or Google).',
+                      confirmLabel: AppL10n.of(context)('profile.sign_out'),
                       tone: PgButtonVariant.danger,
                       onConfirm: () async {
                         await context.read<ClerkAuthService>().signOut();
@@ -829,10 +816,15 @@ class JourneyScreen extends StatelessWidget {
                   _journeyStat('Games played', st.games, LucideIcons.target),
                   _journeyStat(
                     'Hours on pitch',
-                    (st.games * 1.2).round(),
+                    (st.completed.fold<int>(0, (a, b) => a + b.duration) / 60)
+                        .round(),
                     LucideIcons.clock,
                   ),
-                  _journeyStat('Venues visited', 7, LucideIcons.mapPin),
+                  _journeyStat(
+                    'Venues visited',
+                    st.completed.map((b) => b.pitchId).toSet().length,
+                    LucideIcons.mapPin,
+                  ),
                   _journeyStat('Cities', st.citiesCount, LucideIcons.globe),
                 ],
               ),
@@ -862,19 +854,43 @@ class JourneyScreen extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    BarChart(
-                      values: [
-                        2,
-                        3,
-                        4,
-                        3,
-                        5,
-                        (st.completed.length + 2).toDouble(),
-                      ],
-                      labels: monthLabels,
-                      height: 110,
-                      format: (v) => '${v.round()} games',
-                    ),
+                    () {
+                      final now = DateTime.now();
+                      final monthlyCounts = <double>[
+                        for (int i = 0; i < 6; i++)
+                          () {
+                            final m = DateTime(now.year, now.month - 5 + i, 1);
+                            return st.completed
+                                .where((b) {
+                                  final dt = fromKey(b.date);
+                                  return dt.year == m.year &&
+                                      dt.month == m.month;
+                                })
+                                .length
+                                .toDouble();
+                          }(),
+                      ];
+                      final hasGames = monthlyCounts.any((v) => v > 0);
+                      if (!hasGames) {
+                        return const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 16),
+                          child: Text(
+                            'No completed matches recorded in the last 6 months yet.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        );
+                      }
+                      return BarChart(
+                        values: monthlyCounts,
+                        labels: monthLabels,
+                        height: 110,
+                        format: (v) => '${v.round()} games',
+                      );
+                    }(),
                   ],
                 ),
               ),
@@ -1202,6 +1218,9 @@ class EditProfileScreen extends StatefulWidget {
 
 class _EditProfileScreenState extends State<EditProfileScreen> {
   late PlayerProfile _d;
+  bool _uploadingPhoto = false;
+  bool _detectingLocation = false;
+  final ImagePicker _picker = ImagePicker();
 
   @override
   void initState() {
@@ -1209,9 +1228,69 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     _d = context.read<AppStore>().profile;
   }
 
+  Future<void> _pickAndUploadPhoto(AppStore s) async {
+    if (_uploadingPhoto) return;
+    try {
+      final picked = await _picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 800,
+        maxHeight: 800,
+        imageQuality: 84,
+      );
+      if (picked == null) return;
+      setState(() => _uploadingPhoto = true);
+      final bytes = await picked.readAsBytes();
+      final nameParts = picked.name.split('.');
+      final ext = nameParts.length > 1 ? nameParts.last : 'jpg';
+      final url = await s.uploadPlayerAvatar(bytes: bytes, extension: ext);
+      if (!mounted) return;
+      if (url != null) {
+        setState(() => _d = _d.copyWith(avatarUrl: url));
+      }
+    } catch (e) {
+      if (!mounted) return;
+      s.toast('Could not upload photo: $e', ToastTone.error);
+    } finally {
+      if (mounted) setState(() => _uploadingPhoto = false);
+    }
+  }
+
+  Future<void> _detectLocalCity(AppStore s) async {
+    if (_detectingLocation) return;
+    setState(() => _detectingLocation = true);
+    try {
+      final detected = await LocationService.detectCurrentLocation();
+      if (!mounted) return;
+      if (detected != null && detected.error == null && detected.hasCity) {
+        setState(() => _d = _d.copyWith(city: detected.city!));
+        await s.setUserLocation(
+          lat: detected.lat,
+          lng: detected.lng,
+          city: detected.city,
+        );
+        s.toast('Detected city: ${detected.city}');
+      } else {
+        s.toast(
+          detected?.error ?? 'Could not detect your local city.',
+          ToastTone.error,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _detectingLocation = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final s = context.read<AppStore>();
+    final s = context.watch<AppStore>();
+    final cityOptions = [
+      ...cities,
+      if (_d.city.trim().isNotEmpty && !cities.contains(_d.city.trim()))
+        _d.city.trim(),
+    ];
+    final selectedCity =
+        cityOptions.contains(_d.city) ? _d.city : cityOptions.first;
+
     return Screen(
       animate: ScreenAnimation.pushIn,
       footer: Footer(
@@ -1219,7 +1298,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           full: true,
           size: PgButtonSize.lg,
           onPressed: () {
-            s.setProfile(_d);
+            unawaited(s.savePlayerProfile(_d.copyWith(city: selectedCity)));
             s.toast('Profile updated');
             widget.ctx.nav.pop();
           },
@@ -1236,17 +1315,58 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
               Center(
                 child: Column(
                   children: [
-                    Avatar(
-                      name: _d.name.isEmpty ? 'P' : _d.name,
-                      size: 88,
-                      tone: AvatarTone.lime,
+                    GestureDetector(
+                      onTap: () => _pickAndUploadPhoto(s),
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Avatar(
+                            name: _d.name.isEmpty ? 'P' : _d.name,
+                            size: 88,
+                            tone: AvatarTone.lime,
+                            imageUrl: _d.avatarUrl ?? s.profile.avatarUrl,
+                            imageBytes: s.localAvatarBytes,
+                          ),
+                          Positioned(
+                            right: -2,
+                            bottom: -2,
+                            child: Container(
+                              width: 30,
+                              height: 30,
+                              decoration: BoxDecoration(
+                                color: AppColors.lime,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: AppColors.ink,
+                                  width: 2.5,
+                                ),
+                              ),
+                              alignment: Alignment.center,
+                              child: _uploadingPhoto
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: AppColors.ink,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      LucideIcons.camera,
+                                      size: 14,
+                                      color: AppColors.ink,
+                                    ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 12),
                     GestureDetector(
-                      onTap: () => s.toast('Photo updated'),
-                      child: const Text(
-                        'Change photo',
-                        style: TextStyle(
+                      onTap: () => _pickAndUploadPhoto(s),
+                      child: Text(
+                        _uploadingPhoto ? 'Uploading photo…' : 'Upload photo',
+                        style: const TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w500,
                           color: AppColors.lime,
@@ -1265,24 +1385,38 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
               ),
               const SizedBox(height: 16),
               Field(
-                label: 'Phone',
-                icon: LucideIcons.phone,
-                value: _d.phone,
-                onChanged: (v) => setState(() => _d = _d.copyWith(phone: v)),
-              ),
-              const SizedBox(height: 16),
-              Field(
                 label: 'Email',
                 icon: LucideIcons.mail,
                 value: _d.email,
-                onChanged: (v) => setState(() => _d = _d.copyWith(email: v)),
+                readOnly: true,
               ),
               const SizedBox(height: 16),
               PgSelect(
                 label: 'City',
-                value: _d.city,
+                value: selectedCity,
                 onChanged: (v) => setState(() => _d = _d.copyWith(city: v)),
-                options: cities,
+                options: cityOptions,
+              ),
+              const SizedBox(height: 10),
+              PgButton(
+                variant: PgButtonVariant.outline,
+                size: PgButtonSize.sm,
+                icon: LucideIcons.navigation,
+                loading: _detectingLocation,
+                onPressed: () => _detectLocalCity(s),
+                child: const Text('Use my local GPS location'),
+              ),
+              const SizedBox(height: 16),
+              TextArea(
+                label: 'Bio (optional)',
+                placeholder: 'Tell other players about your game style…',
+                value: _d.bio ?? '',
+                rows: 3,
+                onChanged: (v) => setState(
+                  () => _d = _d.copyWith(
+                    bio: v.length > 500 ? v.substring(0, 500) : v,
+                  ),
+                ),
               ),
               const SizedBox(height: 16),
               Text(
@@ -1331,27 +1465,28 @@ class PlayerSettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppStore>();
+    final l10n = AppL10n.of(context);
     final st = s.settings;
 
     return Screen(
       animate: ScreenAnimation.pushIn,
       children: [
-        TopBar(title: const Text('Settings'), onBack: ctx.nav.pop),
+        TopBar(title: Text(l10n('settings.title')), onBack: ctx.nav.pop),
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
           child: Column(
             children: [
               SettingsGroup(
-                title: 'Account',
+                title: l10n('settings.account'),
                 children: [
                   ListRow(
                     icon: LucideIcons.user,
-                    title: 'Personal information',
+                    title: l10n('settings.personal_info'),
                     onTap: () => ctx.nav.push('editProfile'),
                   ),
                   ListRow(
                     icon: LucideIcons.keyRound,
-                    title: 'Change password',
+                    title: l10n('settings.change_password'),
                     isLast: true,
                     onTap: () =>
                         s.toast('Password reset link sent', ToastTone.info),
@@ -1360,12 +1495,12 @@ class PlayerSettingsScreen extends StatelessWidget {
               ),
               const SizedBox(height: 24),
               SettingsGroup(
-                title: 'Preferences',
+                title: l10n('settings.preferences'),
                 children: [
                   ListRow(
                     icon: LucideIcons.languages,
-                    title: 'Language',
-                    subtitle: st.language,
+                    title: l10n('settings.language'),
+                    subtitle: AppL10n.labelFor(s.localeCode),
                     isLast: true,
                     onTap: () => _openLanguageSheet(context, s),
                   ),
@@ -1373,12 +1508,12 @@ class PlayerSettingsScreen extends StatelessWidget {
               ),
               const SizedBox(height: 24),
               SettingsGroup(
-                title: 'Notifications',
+                title: l10n('settings.notifications'),
                 children: [
                   ListRow(
                     icon: LucideIcons.calendarDays,
-                    title: 'Booking updates',
-                    subtitle: 'Confirmations, changes, cancellations',
+                    title: l10n('settings.booking_updates'),
+                    subtitle: l10n('settings.booking_updates_sub'),
                     right: Toggle(
                       on: st.bookingUpdates,
                       onChanged: (v) =>
@@ -1387,8 +1522,8 @@ class PlayerSettingsScreen extends StatelessWidget {
                   ),
                   ListRow(
                     icon: LucideIcons.clock,
-                    title: 'Match reminders',
-                    subtitle: '2 hours before kick-off',
+                    title: l10n('settings.match_reminders'),
+                    subtitle: l10n('settings.match_reminders_sub'),
                     right: Toggle(
                       on: st.reminders,
                       onChanged: (v) =>
@@ -1397,7 +1532,7 @@ class PlayerSettingsScreen extends StatelessWidget {
                   ),
                   ListRow(
                     icon: LucideIcons.sparkles,
-                    title: 'Offers & news',
+                    title: l10n('settings.offers_news'),
                     isLast: true,
                     right: Toggle(
                       on: st.promos,
@@ -1408,11 +1543,11 @@ class PlayerSettingsScreen extends StatelessWidget {
               ),
               const SizedBox(height: 24),
               SettingsGroup(
-                title: 'Privacy',
+                title: l10n('settings.privacy'),
                 children: [
                   ListRow(
                     icon: LucideIcons.eye,
-                    title: 'Public player profile',
+                    title: l10n('settings.public_profile'),
                     right: Toggle(
                       on: st.publicProfile,
                       onChanged: (v) =>
@@ -1421,7 +1556,7 @@ class PlayerSettingsScreen extends StatelessWidget {
                   ),
                   ListRow(
                     icon: LucideIcons.mapPin,
-                    title: 'Use precise location',
+                    title: l10n('settings.precise_location'),
                     isLast: true,
                     right: Toggle(
                       on: st.location,
@@ -1433,11 +1568,11 @@ class PlayerSettingsScreen extends StatelessWidget {
               ),
               const SizedBox(height: 24),
               SettingsGroup(
-                title: 'Account management',
+                title: l10n('settings.account_mgmt'),
                 children: [
                   ListRow(
                     icon: LucideIcons.download,
-                    title: 'Download my data',
+                    title: l10n('settings.download_data'),
                     onTap: () => s.toast(
                       'We’ll email your data export',
                       ToastTone.info,
@@ -1445,12 +1580,12 @@ class PlayerSettingsScreen extends StatelessWidget {
                   ),
                   ListRow(
                     icon: LucideIcons.logOut,
-                    title: 'Sign out',
+                    title: l10n('profile.sign_out'),
                     onTap: () => s.setFlag(playerAuthed: false),
                   ),
                   ListRow(
                     icon: LucideIcons.trash2,
-                    title: 'Delete account',
+                    title: l10n('settings.delete_account'),
                     danger: true,
                     isLast: true,
                     onTap: () => showPgDialog(
@@ -1477,13 +1612,14 @@ class PlayerSettingsScreen extends StatelessWidget {
 
   void _openLanguageSheet(BuildContext context, AppStore s) {
     const langs = [
-      ('English', 'English · LTR'),
-      ('Français', 'French · LTR'),
-      ('العربية', 'Arabic · RTL layout'),
+      ('en', 'English', 'English · LTR'),
+      ('fr', 'Français', 'French · LTR'),
+      ('ar', 'العربية', 'Arabic · RTL layout'),
     ];
+    final l10n = AppL10n.of(context);
     showPgSheet(
       context: context,
-      title: 'Language',
+      title: l10n('settings.language'),
       builder: (sheetCtx) => Column(
         children: [
           for (final item in langs)
@@ -1491,25 +1627,19 @@ class PlayerSettingsScreen extends StatelessWidget {
               padding: const EdgeInsets.only(bottom: 8),
               child: GestureDetector(
                 onTap: () {
-                  s.setSettings(s.settings.copyWith(language: item.$1));
                   Navigator.of(sheetCtx).pop();
-                  s.toast(
-                    item.$1 == 'English'
-                        ? 'Language set to English'
-                        : '${item.$1} selected — full translation ships in v1.1',
-                    ToastTone.info,
-                  );
+                  unawaited(s.setLocale(item.$1));
                 },
                 child: Container(
                   height: 64,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   decoration: BoxDecoration(
-                    color: s.settings.language == item.$1
+                    color: s.localeCode == item.$1
                         ? AppColors.lime.withValues(alpha: 0.06)
                         : Colors.transparent,
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: s.settings.language == item.$1
+                      color: s.localeCode == item.$1
                           ? AppColors.lime
                           : AppColors.line,
                     ),
@@ -1522,7 +1652,7 @@ class PlayerSettingsScreen extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            item.$1,
+                            item.$2,
                             style: const TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w600,
@@ -1530,7 +1660,7 @@ class PlayerSettingsScreen extends StatelessWidget {
                             ),
                           ),
                           Text(
-                            item.$2,
+                            item.$3,
                             style: const TextStyle(
                               fontSize: 12,
                               color: AppColors.muted,
@@ -1538,7 +1668,7 @@ class PlayerSettingsScreen extends StatelessWidget {
                           ),
                         ],
                       ),
-                      if (s.settings.language == item.$1)
+                      if (s.localeCode == item.$1)
                         const Icon(
                           LucideIcons.circleCheck,
                           size: 20,

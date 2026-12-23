@@ -1,8 +1,15 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:sirtl3b_app/core/auth/clerk_auth_service.dart';
 import 'package:sirtl3b_app/core/env/env.dart';
+import 'package:sirtl3b_app/core/theme/app_theme.dart';
 import 'package:sirtl3b_app/data/models.dart';
+import 'package:sirtl3b_app/features/player/player_app.dart';
+import 'package:sirtl3b_app/features/player/player_gate.dart';
 import 'package:sirtl3b_app/main.dart';
 import 'package:sirtl3b_app/state/app_store.dart';
+import 'package:sirtl3b_app/widgets/ui.dart';
 
 void main() {
   testWidgets('SIR TL3B renders Splash with brand logo and transitions to Onboarding',
@@ -134,6 +141,227 @@ void main() {
     expect(afterAccept.openDisputedNoShows, equals(0));
     expect(afterAccept.excusedNoShows, equals(1));
     expect(afterAccept.attendanceRate, equals(100.0));
+
+    await tester.pump(const Duration(seconds: 4));
+  });
+
+  testWidgets('Login and Sign up match Clerk fields without prefilled playground24 or City field',
+      (WidgetTester tester) async {
+    Env.loadForTest();
+    final store = AppStore(useMockData: false);
+    final auth = ClerkAuthService(backend: MockClerkAuthBackend());
+    await auth.initialize();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AppStore>.value(value: store),
+          ChangeNotifierProvider<ClerkAuthService>.value(value: auth),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const Scaffold(body: PlayerGate()),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+
+    // Dismiss onboarding
+    await tester.tap(find.text('Skip'));
+    await tester.pumpAndSettle();
+
+    // Login screen: no prefilled demo password
+    expect(find.text('Welcome back'), findsOneWidget);
+    expect(find.text('playground24'), findsNothing);
+    expect(find.text('Email or username'), findsOneWidget);
+    expect(find.text('Continue with Google'), findsOneWidget);
+
+    // Switch to Sign up (`RichText` link)
+    final createLink = find.textContaining('Create account', findRichText: true);
+    await tester.ensureVisible(createLink);
+    await tester.tap(createLink);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Create your account'), findsOneWidget);
+    expect(
+      find.text('Welcome! Please fill in the details to get started.'),
+      findsOneWidget,
+    );
+    expect(find.text('Continue with Google'), findsOneWidget);
+    expect(find.text('Username'), findsOneWidget);
+    expect(find.text('Email address'), findsOneWidget);
+    expect(find.text('Password'), findsOneWidget);
+    expect(find.text('Continue'), findsOneWidget);
+    expect(find.text('Full name'), findsNothing);
+    expect(find.text('City'), findsNothing);
+    expect(find.text('playground24'), findsNothing);
+  });
+
+  testWidgets(
+      'New player fills profile information after account creation and transitions to Home',
+      (WidgetTester tester) async {
+    Env.loadForTest();
+    final store = AppStore(useMockData: false);
+    store.setProfile(
+      const PlayerProfile(
+        id: 'prof_new_1',
+        clerkUserId: 'user_new_1',
+        name: 'Player',
+        email: 'amine.new@sirtl3b.ma',
+        emailVerified: true,
+        city: '',
+        position: 'Midfielder',
+      ),
+    );
+    store.setFlag(playerAuthed: true, playerProfileCompleted: false);
+
+    final auth = ClerkAuthService(backend: MockClerkAuthBackend());
+    await auth.initialize();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AppStore>.value(value: store),
+          ChangeNotifierProvider<ClerkAuthService>.value(value: auth),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const Scaffold(body: PlayerApp()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Player lands on the post-signup profile setup screen
+    expect(find.text('Complete your player profile'), findsOneWidget);
+    expect(find.text('Save & go to Home'), findsOneWidget);
+
+    // 2. Submitting without required Full name & City shows inline validation
+    await tester.tap(find.text('Save & go to Home'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Enter your full name (at least 2 characters).'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Select your city to discover nearby pitches.'),
+      findsOneWidget,
+    );
+    expect(store.flags.playerProfileCompleted, isFalse);
+
+    // 3. Fill Full name, select City (Tangier), format (5v5), and position (Forward)
+    await tester.enterText(find.byType(TextField).first, 'Amine Rahimi');
+    await tester.ensureVisible(find.text('Tangier'));
+    await tester.tap(find.text('Tangier'));
+    await tester.ensureVisible(find.text('5v5'));
+    await tester.tap(find.text('5v5'));
+    await tester.ensureVisible(find.text('Forward'));
+    await tester.tap(find.text('Forward'));
+    await tester.pumpAndSettle();
+
+    // 4. Save & go to Home -> updates profile and enters the Home app
+    await tester.tap(find.text('Save & go to Home'));
+    await tester.pumpAndSettle();
+
+    expect(store.flags.playerProfileCompleted, isTrue);
+    expect(store.profile.name, equals('Amine Rahimi'));
+    expect(store.profile.city, equals('Tangier'));
+    expect(store.profile.preferredFormat, equals('5v5'));
+    expect(store.profile.position, equals('Forward'));
+    expect(find.text('Complete your player profile'), findsNothing);
+    expect(find.text('Home'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 4));
+  });
+
+  testWidgets(
+      'Tenant & Staff Spaces sheet allows creating a tenant space and joining staff space',
+      (WidgetTester tester) async {
+    Env.loadForTest();
+    final store = AppStore(useMockData: true);
+    store.setPlan(PlanId.pro, BillingCycle.monthly);
+    store.setProfile(store.profile.copyWith(emailVerified: true));
+    final createdInv = await store.inviteStaffMember(
+      email: store.profile.email,
+      role: StaffRole.receptionist,
+    );
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppStore>.value(
+        value: store,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: ElevatedButton(
+                  onPressed: () => showWorkspaceSwitcherSheet(context),
+                  child: const Text('Open Spaces'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Spaces sheet
+    await tester.tap(find.text('Open Spaces'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Spaces & Workspaces'), findsOneWidget);
+    expect(find.text('Player Space'), findsOneWidget);
+    expect(find.text('Create Tenant Space'), findsOneWidget);
+    expect(find.text('Join Staff Space'), findsOneWidget);
+
+    // Create Tenant Space flow (allowed on Pro plan: up to 3 workspaces)
+    await tester.ensureVisible(find.text('Create Tenant Space'));
+    await tester.tap(find.text('Create Tenant Space'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, 'Atlas Arena Agadir');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(PgButton, 'Create Tenant Space'));
+    await tester.pumpAndSettle();
+
+    expect(store.role, equals(Role.owner));
+    expect(store.business.name, equals('Atlas Arena Agadir'));
+
+    // Join Staff Space flow (Review Invitation -> Explicit Accept)
+    await tester.tap(find.text('Open Spaces'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Join Staff Space'));
+    await tester.tap(find.text('Join Staff Space'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, createdInv.inviteUrl!);
+    await tester.tap(find.widgetWithText(PgButton, 'Review Invitation'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Accept & Join Staff Space'), findsOneWidget);
+    await tester.tap(find.widgetWithText(PgButton, 'Accept & Join Staff Space'));
+    await tester.pumpAndSettle();
+
+    expect(store.role, equals(Role.staff));
+    expect(store.flags.staffAuthed, isTrue);
+
+    // Language switching (en / fr / ar + RTL)
+    await store.setLocale('fr');
+    expect(store.localeCode, equals('fr'));
+    expect(store.isRtl, isFalse);
+    expect(store.settings.language, equals('Français'));
+
+    await store.setLocale('ar');
+    expect(store.localeCode, equals('ar'));
+    expect(store.isRtl, isTrue);
+    expect(store.settings.language, equals('العربية'));
+
+    await store.setLocale('en');
+    expect(store.localeCode, equals('en'));
+    expect(store.isRtl, isFalse);
+    expect(store.settings.language, equals('English'));
 
     await tester.pump(const Duration(seconds: 4));
   });
