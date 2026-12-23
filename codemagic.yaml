@@ -44,11 +44,6 @@ workflows:
       - name: Get Flutter packages
         script: flutter pub get
 
-      - name: Install iOS CocoaPods
-        script: |
-          cd ios
-          pod install --repo-update
-
       - name: Build Unsigned iOS IPA
         script: |
           flutter build ios --release --no-codesign
