@@ -1,4 +1,51 @@
 workflows:
+  android-release-apk:
+    name: SIR TL3B Android Release APK
+    max_build_duration: 45
+    instance_type: linux_x2
+
+    environment:
+      flutter: stable
+      java: 17
+      groups:
+        - sirtl3b_public
+
+    scripts:
+      - name: Prepare env assets & Firebase config
+        script: |
+          [ -f .env ] || cp .env.example .env
+          for f in env/*.env.example; do
+            target="${f%.example}"
+            [ -f "$target" ] || cp "$f" "$target"
+          done
+          if [ ! -f android/app/google-services.json ] && [ -f android/app/src/google-services.json ]; then
+            cp android/app/src/google-services.json android/app/google-services.json
+          fi
+          set_key() { # file key value
+            [ -z "$3" ] && return 0
+            if grep -q "^$2=" "$1"; then
+              sed -i "s|^$2=.*|$2=$3|" "$1"
+            else
+              echo "$2=$3" >> "$1"
+            fi
+          }
+          set_key env/auth.env     CLERK_PUBLISHABLE_KEY    "$CLERK_PUBLISHABLE_KEY"
+          set_key env/supabase.env SUPABASE_URL             "$SUPABASE_URL"
+          set_key env/supabase.env SUPABASE_PUBLISHABLE_KEY "$SUPABASE_PUBLISHABLE_KEY"
+          set_key env/maps.env     MAPTILER_API_KEY         "$MAPTILER_API_KEY"
+          set_key env/calls.env    WEBRTC_TURN_URL          "$WEBRTC_TURN_URL"
+          set_key env/calls.env    WEBRTC_TURN_USERNAME     "$WEBRTC_TURN_USERNAME"
+          set_key env/calls.env    WEBRTC_TURN_CREDENTIAL   "$WEBRTC_TURN_CREDENTIAL"
+
+      - name: Get Flutter packages
+        script: flutter pub get
+
+      - name: Build Android Release APK
+        script: flutter build apk --release
+
+    artifacts:
+      - build/app/outputs/flutter-apk/app-release.apk
+
   ios-unsigned-ipa:
     name: SIR TL3B iOS Unsigned IPA (Sideloadly)
     max_build_duration: 60
