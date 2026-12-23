@@ -13,29 +13,43 @@ workflows:
     scripts:
       - name: Prepare env assets & Firebase config
         script: |
-          [ -f .env ] || cp .env.example .env
-          for f in env/*.env.example; do
-            target="${f%.example}"
-            [ -f "$target" ] || cp "$f" "$target"
-          done
-          if [ ! -f android/app/google-services.json ] && [ -f android/app/src/google-services.json ]; then
-            cp android/app/src/google-services.json android/app/google-services.json
-          fi
-          set_key() { # file key value
-            [ -z "$3" ] && return 0
-            if grep -q "^$2=" "$1"; then
-              sed -i '' "s|^$2=.*|$2=$3|" "$1"
-            else
-              echo "$2=$3" >> "$1"
-            fi
-          }
-          set_key env/auth.env     CLERK_PUBLISHABLE_KEY    "$CLERK_PUBLISHABLE_KEY"
-          set_key env/supabase.env SUPABASE_URL             "$SUPABASE_URL"
-          set_key env/supabase.env SUPABASE_PUBLISHABLE_KEY "$SUPABASE_PUBLISHABLE_KEY"
-          set_key env/maps.env     MAPTILER_API_KEY         "$MAPTILER_API_KEY"
-          set_key env/calls.env    WEBRTC_TURN_URL          "$WEBRTC_TURN_URL"
-          set_key env/calls.env    WEBRTC_TURN_USERNAME     "$WEBRTC_TURN_USERNAME"
-          set_key env/calls.env    WEBRTC_TURN_CREDENTIAL   "$WEBRTC_TURN_CREDENTIAL"
+          python3 - <<'PY'
+          import os, shutil, glob
+          if not os.path.exists(".env"):
+              shutil.copy(".env.example", ".env")
+          for src in glob.glob("env/*.env.example"):
+              dst = src[:-len(".example")]
+              if not os.path.exists(dst):
+                  shutil.copy(src, dst)
+          if not os.path.exists("android/app/google-services.json") and os.path.exists("android/app/src/google-services.json"):
+              shutil.copy("android/app/src/google-services.json", "android/app/google-services.json")
+          mapping = [
+              ("env/auth.env",     "CLERK_PUBLISHABLE_KEY"),
+              ("env/supabase.env", "SUPABASE_URL"),
+              ("env/supabase.env", "SUPABASE_PUBLISHABLE_KEY"),
+              ("env/maps.env",     "MAPTILER_API_KEY"),
+              ("env/calls.env",    "WEBRTC_TURN_URL"),
+              ("env/calls.env",    "WEBRTC_TURN_USERNAME"),
+              ("env/calls.env",    "WEBRTC_TURN_CREDENTIAL"),
+          ]
+          for path, key in mapping:
+              val = os.environ.get(key, "").strip()
+              with open(path, "r", encoding="utf-8") as f:
+                  lines = [ln.rstrip("\r\n") for ln in f]
+              if val:
+                  replaced = False
+                  for i, ln in enumerate(lines):
+                      if ln.startswith(f"{key}="):
+                          lines[i] = f"{key}={val}"
+                          replaced = True
+                          break
+                  if not replaced:
+                      lines.append(f"{key}={val}")
+                  with open(path, "w", encoding="utf-8", newline="\n") as f:
+                      f.write("\n".join(lines) + "\n")
+              status = f"SET (len={len(val)})" if val else "MISSING!"
+              print(f"  {path:18s} {key:26s} -> {status}")
+          PY
 
       - name: Get Flutter packages
         script: flutter pub get
@@ -66,27 +80,41 @@ workflows:
     scripts:
       - name: Prepare env assets
         script: |
-          [ -f .env ] || cp .env.example .env
-          for f in env/*.env.example; do
-            target="${f%.example}"
-            [ -f "$target" ] || cp "$f" "$target"
-          done
-          # Inject public keys from Codemagic environment variables (never server secrets!)
-          set_key() { # file key value
-            [ -z "$3" ] && return 0
-            if grep -q "^$2=" "$1"; then
-              sed -i '' "s|^$2=.*|$2=$3|" "$1"
-            else
-              echo "$2=$3" >> "$1"
-            fi
-          }
-          set_key env/auth.env     CLERK_PUBLISHABLE_KEY    "$CLERK_PUBLISHABLE_KEY"
-          set_key env/supabase.env SUPABASE_URL             "$SUPABASE_URL"
-          set_key env/supabase.env SUPABASE_PUBLISHABLE_KEY "$SUPABASE_PUBLISHABLE_KEY"
-          set_key env/maps.env     MAPTILER_API_KEY         "$MAPTILER_API_KEY"
-          set_key env/calls.env    WEBRTC_TURN_URL          "$WEBRTC_TURN_URL"
-          set_key env/calls.env    WEBRTC_TURN_USERNAME     "$WEBRTC_TURN_USERNAME"
-          set_key env/calls.env    WEBRTC_TURN_CREDENTIAL   "$WEBRTC_TURN_CREDENTIAL"
+          python3 - <<'PY'
+          import os, shutil, glob
+          if not os.path.exists(".env"):
+              shutil.copy(".env.example", ".env")
+          for src in glob.glob("env/*.env.example"):
+              dst = src[:-len(".example")]
+              if not os.path.exists(dst):
+                  shutil.copy(src, dst)
+          mapping = [
+              ("env/auth.env",     "CLERK_PUBLISHABLE_KEY"),
+              ("env/supabase.env", "SUPABASE_URL"),
+              ("env/supabase.env", "SUPABASE_PUBLISHABLE_KEY"),
+              ("env/maps.env",     "MAPTILER_API_KEY"),
+              ("env/calls.env",    "WEBRTC_TURN_URL"),
+              ("env/calls.env",    "WEBRTC_TURN_USERNAME"),
+              ("env/calls.env",    "WEBRTC_TURN_CREDENTIAL"),
+          ]
+          for path, key in mapping:
+              val = os.environ.get(key, "").strip()
+              with open(path, "r", encoding="utf-8") as f:
+                  lines = [ln.rstrip("\r\n") for ln in f]
+              if val:
+                  replaced = False
+                  for i, ln in enumerate(lines):
+                      if ln.startswith(f"{key}="):
+                          lines[i] = f"{key}={val}"
+                          replaced = True
+                          break
+                  if not replaced:
+                      lines.append(f"{key}={val}")
+                  with open(path, "w", encoding="utf-8", newline="\n") as f:
+                      f.write("\n".join(lines) + "\n")
+              status = f"SET (len={len(val)})" if val else "MISSING!"
+              print(f"  {path:18s} {key:26s} -> {status}")
+          PY
 
       - name: Get Flutter packages
         script: flutter pub get
