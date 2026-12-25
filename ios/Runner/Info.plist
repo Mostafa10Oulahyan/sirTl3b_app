@@ -41,6 +41,12 @@
 	<true/>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>SIR TL3B uses your location to show nearby football pitches on the map.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>SIR TL3B uses your microphone for in-app voice calls between players and pitch owners.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>SIR TL3B uses your camera to scan check-in QR codes and upload pitch photos.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>SIR TL3B uses your photo library to upload profile avatars and pitch photos.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../core/env/env.dart';
+import '../core/location/location_service_stub.dart';
 import '../core/theme/tokens.dart';
 import 'maptiler_map.dart';
 import 'ui_charts.dart';
@@ -37,6 +38,7 @@ Widget buildPlatformMapTilerView({
     controller: controller,
     onMarkerTap: onMarkerTap,
     onMapTap: onMapTap,
+    onLocationResult: onLocationResult,
   );
 }
 
@@ -51,6 +53,7 @@ class _NativeMapTilerView extends StatefulWidget {
     this.controller,
     this.onMarkerTap,
     this.onMapTap,
+    this.onLocationResult,
   });
 
   final double centerLat;
@@ -62,6 +65,8 @@ class _NativeMapTilerView extends StatefulWidget {
   final MapTilerMapController? controller;
   final ValueChanged<String>? onMarkerTap;
   final void Function(double lat, double lng)? onMapTap;
+  final void Function(bool ok, double? lat, double? lng, String? error)?
+      onLocationResult;
 
   @override
   State<_NativeMapTilerView> createState() => _NativeMapTilerViewState();
@@ -114,6 +119,7 @@ class _NativeMapTilerViewState extends State<_NativeMapTilerView> {
 
   void _attachController() {
     widget.controller?.attach(
+      onLocateMe: _requestLocation,
       onMoveTo: (lat, lng, zoom) {
         if (!mounted) return;
         setState(() {
@@ -123,6 +129,26 @@ class _NativeMapTilerViewState extends State<_NativeMapTilerView> {
         });
       },
     );
+  }
+
+  Future<void> _requestLocation() async {
+    final res = await getPlatformCurrentPosition();
+    if (!mounted) return;
+    if (res != null && res.ok && res.lat != null && res.lng != null) {
+      setState(() {
+        _lat = res.lat!.clamp(-85.0, 85.0);
+        _lng = res.lng!.clamp(-180.0, 180.0);
+        if (_zoom < 13.5) _zoom = 13.5;
+      });
+      widget.onLocationResult?.call(true, res.lat, res.lng, null);
+    } else {
+      widget.onLocationResult?.call(
+        false,
+        null,
+        null,
+        res?.error ?? 'Unable to detect your current location.',
+      );
+    }
   }
 
   // ── Web Mercator projection helpers ────────────────────────────────────────

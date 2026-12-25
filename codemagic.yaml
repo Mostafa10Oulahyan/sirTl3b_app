@@ -24,15 +24,39 @@ workflows:
           if not os.path.exists("android/app/google-services.json") and os.path.exists("android/app/src/google-services.json"):
               shutil.copy("android/app/src/google-services.json", "android/app/google-services.json")
           mapping = [
-              ("env/auth.env",     "CLERK_PUBLISHABLE_KEY"),
-              ("env/supabase.env", "SUPABASE_URL"),
-              ("env/supabase.env", "SUPABASE_PUBLISHABLE_KEY"),
-              ("env/maps.env",     "MAPTILER_API_KEY"),
-              ("env/calls.env",    "WEBRTC_TURN_URL"),
-              ("env/calls.env",    "WEBRTC_TURN_USERNAME"),
-              ("env/calls.env",    "WEBRTC_TURN_CREDENTIAL"),
+              # Required core keys (already in sirtl3b_public)
+              ("env/auth.env",          "CLERK_PUBLISHABLE_KEY",       True),
+              ("env/supabase.env",      "SUPABASE_URL",                True),
+              ("env/supabase.env",      "SUPABASE_PUBLISHABLE_KEY",    True),
+              ("env/maps.env",          "MAPTILER_API_KEY",            True),
+              ("env/calls.env",         "WEBRTC_TURN_URL",             True),
+              ("env/calls.env",         "WEBRTC_TURN_USERNAME",        True),
+              ("env/calls.env",         "WEBRTC_TURN_CREDENTIAL",      True),
+              # Optional feature overrides (email/OAuth, maps, calls, Stripe, FCM push)
+              (".env",                  "APP_ENV",                     False),
+              ("env/auth.env",          "CLERK_FRONTEND_API_DOMAIN",   False),
+              ("env/auth.env",          "GOOGLE_WEB_CLIENT_ID",        False),
+              ("env/auth.env",          "GOOGLE_IOS_CLIENT_ID",        False),
+              ("env/auth.env",          "GOOGLE_ANDROID_CLIENT_ID",    False),
+              ("env/auth.env",          "AUTH_REDIRECT_URL",           False),
+              ("env/maps.env",          "MAPTILER_STYLE_URL",          False),
+              ("env/calls.env",         "VOICE_CALLS_ENABLED",         False),
+              ("env/calls.env",         "WEBRTC_STUN_URLS",            False),
+              ("env/payments.env",      "ONLINE_PAYMENTS_ENABLED",     False),
+              ("env/payments.env",      "PAYMENT_PROVIDER",            False),
+              ("env/payments.env",      "PAYMENT_PUBLIC_KEY",          False),
+              ("env/payments.env",      "PAYMENT_RETURN_URL",          False),
+              ("env/notifications.env", "PUSH_ENABLED",                False),
+              ("env/notifications.env", "FIREBASE_PROJECT_ID",         False),
+              ("env/notifications.env", "FIREBASE_MESSAGING_SENDER_ID",False),
+              ("env/notifications.env", "FIREBASE_STORAGE_BUCKET",     False),
+              ("env/notifications.env", "FIREBASE_ANDROID_API_KEY",    False),
+              ("env/notifications.env", "FIREBASE_ANDROID_APP_ID",     False),
+              ("env/notifications.env", "FIREBASE_IOS_API_KEY",        False),
+              ("env/notifications.env", "FIREBASE_IOS_APP_ID",         False),
+              ("env/notifications.env", "FIREBASE_IOS_BUNDLE_ID",      False),
           ]
-          for path, key in mapping:
+          for path, key, required in mapping:
               val = os.environ.get(key, "").strip()
               with open(path, "r", encoding="utf-8") as f:
                   lines = [ln.rstrip("\r\n") for ln in f]
@@ -47,8 +71,13 @@ workflows:
                       lines.append(f"{key}={val}")
                   with open(path, "w", encoding="utf-8", newline="\n") as f:
                       f.write("\n".join(lines) + "\n")
-              status = f"SET (len={len(val)})" if val else "MISSING!"
-              print(f"  {path:18s} {key:26s} -> {status}")
+              if val:
+                  status = f"SET (len={len(val)})"
+              elif required:
+                  status = "MISSING!"
+              else:
+                  status = "(default)"
+              print(f"  {path:22s} {key:28s} -> {status}")
           PY
 
       - name: Get Flutter packages
@@ -89,15 +118,39 @@ workflows:
               if not os.path.exists(dst):
                   shutil.copy(src, dst)
           mapping = [
-              ("env/auth.env",     "CLERK_PUBLISHABLE_KEY"),
-              ("env/supabase.env", "SUPABASE_URL"),
-              ("env/supabase.env", "SUPABASE_PUBLISHABLE_KEY"),
-              ("env/maps.env",     "MAPTILER_API_KEY"),
-              ("env/calls.env",    "WEBRTC_TURN_URL"),
-              ("env/calls.env",    "WEBRTC_TURN_USERNAME"),
-              ("env/calls.env",    "WEBRTC_TURN_CREDENTIAL"),
+              # Required core keys (already in sirtl3b_public)
+              ("env/auth.env",          "CLERK_PUBLISHABLE_KEY",       True),
+              ("env/supabase.env",      "SUPABASE_URL",                True),
+              ("env/supabase.env",      "SUPABASE_PUBLISHABLE_KEY",    True),
+              ("env/maps.env",          "MAPTILER_API_KEY",            True),
+              ("env/calls.env",         "WEBRTC_TURN_URL",             True),
+              ("env/calls.env",         "WEBRTC_TURN_USERNAME",        True),
+              ("env/calls.env",         "WEBRTC_TURN_CREDENTIAL",      True),
+              # Optional feature overrides (email/OAuth, maps, calls, Stripe, FCM push)
+              (".env",                  "APP_ENV",                     False),
+              ("env/auth.env",          "CLERK_FRONTEND_API_DOMAIN",   False),
+              ("env/auth.env",          "GOOGLE_WEB_CLIENT_ID",        False),
+              ("env/auth.env",          "GOOGLE_IOS_CLIENT_ID",        False),
+              ("env/auth.env",          "GOOGLE_ANDROID_CLIENT_ID",    False),
+              ("env/auth.env",          "AUTH_REDIRECT_URL",           False),
+              ("env/maps.env",          "MAPTILER_STYLE_URL",          False),
+              ("env/calls.env",         "VOICE_CALLS_ENABLED",         False),
+              ("env/calls.env",         "WEBRTC_STUN_URLS",            False),
+              ("env/payments.env",      "ONLINE_PAYMENTS_ENABLED",     False),
+              ("env/payments.env",      "PAYMENT_PROVIDER",            False),
+              ("env/payments.env",      "PAYMENT_PUBLIC_KEY",          False),
+              ("env/payments.env",      "PAYMENT_RETURN_URL",          False),
+              ("env/notifications.env", "PUSH_ENABLED",                False),
+              ("env/notifications.env", "FIREBASE_PROJECT_ID",         False),
+              ("env/notifications.env", "FIREBASE_MESSAGING_SENDER_ID",False),
+              ("env/notifications.env", "FIREBASE_STORAGE_BUCKET",     False),
+              ("env/notifications.env", "FIREBASE_ANDROID_API_KEY",    False),
+              ("env/notifications.env", "FIREBASE_ANDROID_APP_ID",     False),
+              ("env/notifications.env", "FIREBASE_IOS_API_KEY",        False),
+              ("env/notifications.env", "FIREBASE_IOS_APP_ID",         False),
+              ("env/notifications.env", "FIREBASE_IOS_BUNDLE_ID",      False),
           ]
-          for path, key in mapping:
+          for path, key, required in mapping:
               val = os.environ.get(key, "").strip()
               with open(path, "r", encoding="utf-8") as f:
                   lines = [ln.rstrip("\r\n") for ln in f]
@@ -112,8 +165,13 @@ workflows:
                       lines.append(f"{key}={val}")
                   with open(path, "w", encoding="utf-8", newline="\n") as f:
                       f.write("\n".join(lines) + "\n")
-              status = f"SET (len={len(val)})" if val else "MISSING!"
-              print(f"  {path:18s} {key:26s} -> {status}")
+              if val:
+                  status = f"SET (len={len(val)})"
+              elif required:
+                  status = "MISSING!"
+              else:
+                  status = "(default)"
+              print(f"  {path:22s} {key:28s} -> {status}")
           PY
 
       - name: Get Flutter packages
