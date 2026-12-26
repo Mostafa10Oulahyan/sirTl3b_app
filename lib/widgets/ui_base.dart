@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../core/theme/tokens.dart';
 import '../core/utils/format.dart';
 import '../data/models.dart';
@@ -20,6 +21,22 @@ const Map<String, IconData> facilityIcon = {
 
 String directionsUrl(Pitch p) =>
     'https://www.openstreetmap.org/directions?to=${p.resolvedLat.toStringAsFixed(6)},${p.resolvedLng.toStringAsFixed(6)}#map=15/${p.resolvedLat.toStringAsFixed(6)}/${p.resolvedLng.toStringAsFixed(6)}';
+
+Future<void> openDirections(Pitch p, AppStore store) async {
+  final url = directionsUrl(p);
+  await Clipboard.setData(ClipboardData(text: url));
+  try {
+    final launched = await launchUrl(
+      Uri.parse(url),
+      mode: LaunchMode.externalApplication,
+    );
+    if (launched) {
+      store.toast('Opened directions to ${p.name}', ToastTone.info);
+      return;
+    }
+  } catch (_) {}
+  store.toast('Maps link copied to clipboard', ToastTone.info);
+}
 
 void downloadIcs(Booking b, Pitch p, AppStore store) {
   String dt(String date, String time) =>
@@ -1289,7 +1306,10 @@ class PgCard extends StatelessWidget {
         border: Border.all(color: AppColors.line),
       ),
       clipBehavior: clip ? Clip.antiAlias : Clip.none,
-      child: child,
+      child: Material(
+        type: MaterialType.transparency,
+        child: child,
+      ),
     );
     if (onTap == null) return inner;
     return Material(

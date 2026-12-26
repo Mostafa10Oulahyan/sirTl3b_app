@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/calls/webrtc_engine.dart';
 import '../core/env/env.dart';
@@ -252,7 +254,25 @@ class AppStore extends ChangeNotifier {
   PlayerAppSettings _settings = const PlayerAppSettings();
   late List<DayHours> _hours;
   late List<Closure> _closures;
+  RealtimeChannel? _incomingCallChannel;
+  Timer? _incomingCallPollTimer;
+  Timer? _activeCallPollTimer;
+  Timer? _liveSyncTimer;
+  bool _isSyncing = false;
+  bool _pendingSilentResync = false;
+  bool _handlingAccountRemoval = false;
+  String? _userSelectedLocale;
+  Map<String, List<DayHours>> _pitchWeeklyHours = <String, List<DayHours>>{};
+  Map<String, List<Closure>> _pitchClosures = <String, List<Closure>>{};
+  String? _listeningIncomingProfileId;
+  final Set<String> _processedSignalIds = <String>{};
+  final Set<String> _dismissedCallIds = <String>{};
+  final List<Map<String, dynamic>> _pendingRemoteCandidates =
+      <Map<String, dynamic>>[];
+  bool _remoteDescriptionSet = false;
+  bool _answeringOffer = false;
 
+  bool get useMockData => _useMockData;
   Role get role => _role;
   String get activeTenantId => _activeTenantId;
   Tenant get activeTenant {
@@ -363,17 +383,88 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Restores user language & notification/privacy settings from local storage
+  /// so preferences apply immediately at launch before network sync completes.
+  Future<void> restoreLocalPreferences() async {
+    if (Env.appEnv == 'test') return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedLoc = prefs.getString('sirtl3b_locale');
+      if (savedLoc != null && const {'en', 'fr', 'ar'}.contains(savedLoc)) {
+        _userSelectedLocale = savedLoc;
+        _profile = _profile.copyWith(locale: savedLoc);
+        _settings = _settings.copyWith(language: AppL10n.labelFor(savedLoc));
+      }
+      final rawSettings = prefs.getString('sirtl3b_player_settings');
+      if (rawSettings != null && rawSettings.isNotEmpty) {
+        final m = jsonDecode(rawSettings) as Map<String, dynamic>;
+        _settings = _settings.copyWith(
+          bookingUpdates: m['bookingUpdates'] is bool
+              ? m['bookingUpdates'] as bool
+              : _settings.bookingUpdates,
+          reminders: m['reminders'] is bool
+              ? m['reminders'] as bool
+              : _settings.reminders,
+          promos: m['promos'] is bool ? m['promos'] as bool : _settings.promos,
+          publicProfile: m['publicProfile'] is bool
+              ? m['publicProfile'] as bool
+              : _settings.publicProfile,
+          location: m['location'] is bool
+              ? m['location'] as bool
+              : _settings.location,
+        );
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
   /// Loads all real data from Supabase PostgreSQL for the authenticated Clerk user.
   /// Never silently falls back to mock data if a production query fails.
-  Future<void> loadFromSupabase(SupabaseMarketplaceRepository repo) async {
+  /// Pass `silent: true` for real-time / background refreshes so the UI updates
+  /// seamlessly with zero loading flicker and no manual page refresh.
+  Future<void> loadFromSupabase(
+    SupabaseMarketplaceRepository repo, {
+    bool silent = false,
+  }) async {
     _repo = repo;
     if (_useMockData) return;
 
-    _isLoadingData = true;
-    _dataError = null;
-    notifyListeners();
+    if (_isSyncing) {
+      _pendingSilentResync = true;
+      return;
+    }
+    _isSyncing = true;
+
+    if (!silent) {
+      _isLoadingData = true;
+      _dataError = null;
+      notifyListeners();
+    }
 
     try {
+      // On silent live syncs, check whether the user's Supabase profile or
+      // Clerk session was deleted externally BEFORE calling
+      // `fetchAuthorizationContext()` (which invokes `get_my_auth_profile` and
+      // would recreate a deleted row).
+      if (silent && _profile.id.isNotEmpty) {
+        final status = await repo.checkProfileStatus(_profile.id);
+        if (!status.exists || !status.isActive) {
+          _isSyncing = false;
+          _pendingSilentResync = false;
+          unawaited(_triggerExternalAccountRemoval(fromSupabase: true));
+          return;
+        }
+        if (onVerifyClerkSessionAlive != null) {
+          final alive = await onVerifyClerkSessionAlive!();
+          if (!alive) {
+            _isSyncing = false;
+            _pendingSilentResync = false;
+            unawaited(_triggerExternalAccountRemoval(fromSupabase: false));
+            return;
+          }
+        }
+      }
+
       final ctx = await repo.fetchAuthorizationContext();
       _authContext = ctx;
 
@@ -381,12 +472,13 @@ class AppStore extends ChangeNotifier {
         final details = await repo.fetchPlayerProfileDetails(ctx.profileId);
         final hasSavedCity =
             details.city != null && details.city!.trim().isNotEmpty;
+        final resolvedLocale = _userSelectedLocale ?? ctx.locale;
         _profile = PlayerProfile(
           id: ctx.profileId,
           clerkUserId: ctx.clerkUserId,
           username: ctx.username,
-          avatarUrl: ctx.avatarUrl,
-          name: ctx.displayName,
+          avatarUrl: details.avatarUrl ?? ctx.avatarUrl,
+          name: details.displayName ?? ctx.displayName,
           email: ctx.email,
           emailVerified: ctx.emailVerified,
           city: details.city ?? _profile.city,
@@ -394,10 +486,11 @@ class AppStore extends ChangeNotifier {
           bio: details.bio ?? _profile.bio,
           preferredFormat: details.preferredFormat ?? _profile.preferredFormat,
           visibility: details.visibility,
-          locale: ctx.locale,
+          locale: resolvedLocale,
         );
         _settings = _settings.copyWith(
-          language: AppL10n.labelFor(ctx.locale),
+          language: AppL10n.labelFor(resolvedLocale),
+          publicProfile: details.visibility == 'public',
         );
         // Require first-time profile setup when `player_profiles.city` has not been set yet.
         _flags = _flags.copyWith(playerProfileCompleted: hasSavedCity);
@@ -468,12 +561,20 @@ class AppStore extends ChangeNotifier {
         );
         _notices = await repo.fetchNotifications(ctx.profileId);
 
-        // Subscribe to Supabase Realtime for live booking & notification updates.
+        // Subscribe to Supabase Realtime for live updates across all tables.
         repo.subscribeToUserRealtime(
           profileId: ctx.profileId,
-          onBookingChanged: () => unawaited(retrySync()),
-          onNotificationChanged: () => unawaited(retrySync()),
+          tenantId: _activeTenantId,
+          onBookingChanged: () => unawaited(refreshSilent()),
+          onNotificationChanged: () => unawaited(refreshSilent()),
+          onWorkspaceDataChanged: () => unawaited(refreshSilent()),
+          onAccountRemoved: () =>
+              unawaited(_triggerExternalAccountRemoval(fromSupabase: true)),
         );
+        // Listen for live incoming booking voice calls (Realtime + 2s poll).
+        _startIncomingCallListener(ctx.profileId);
+        // Keep Owner, Staff, and Player workspaces synced live with zero refresh.
+        _startLiveSyncTimer();
       }
 
       // 3. Active tenant workspace data (Owner / Staff).
@@ -502,6 +603,48 @@ class AppStore extends ChangeNotifier {
         try {
           _disputes = await repo.fetchTenantDisputes(_activeTenantId);
         } catch (_) {}
+        try {
+          final ts = await repo.fetchTenantSettings(_activeTenantId);
+          if (ts != null) {
+            _business = _business.copyWith(
+              autoAccept: ts.autoAccept,
+              policy: ts.policy,
+            );
+          }
+        } catch (_) {}
+      }
+
+      // 3b. Hydrate weekly working hours (`pitch_opening_hours`) & custom
+      // holidays (`pitch_opening_exceptions`) for ALL visible pitches so both
+      // Owners and Players immediately see 24/7 hours, early-morning slots,
+      // and closed holiday dates.
+      final allPitchIds = mergedPitches.keys.toList();
+      if (allPitchIds.isNotEmpty) {
+        final schedule = await repo.fetchOpeningScheduleForPitches(allPitchIds);
+        _pitchWeeklyHours = schedule.weeklyByPitch;
+        _pitchClosures = schedule.closuresByPitch;
+
+        if (_activeTenantId.isNotEmpty) {
+          final tenantPitchIds = mergedPitches.values
+              .where((p) => p.tenantId == _activeTenantId)
+              .map((p) => p.id)
+              .toList();
+          for (final pid in tenantPitchIds) {
+            final wk = _pitchWeeklyHours[pid];
+            if (wk != null && wk.length == 7) {
+              _hours = List<DayHours>.from(wk);
+              break;
+            }
+          }
+          final tenantClosuresByDate = <String, Closure>{};
+          for (final pid in tenantPitchIds) {
+            for (final c in (_pitchClosures[pid] ?? const <Closure>[])) {
+              tenantClosuresByDate.putIfAbsent(c.date, () => c);
+            }
+          }
+          _closures = tenantClosuresByDate.values.toList()
+            ..sort((a, b) => a.date.compareTo(b.date));
+        }
       }
 
       // 4. Super Admin platform data (only if verified in `platform_admins`).
@@ -513,12 +656,45 @@ class AppStore extends ChangeNotifier {
 
       _pitches = mergedPitches.values.toList();
       _bookings = mergedBookings.values.toList();
+      _dataError = null;
     } catch (e) {
-      _dataError = 'Unable to load data from Supabase: $e';
+      if (!silent) {
+        _dataError = 'Unable to load data from Supabase: $e';
+      }
     } finally {
-      _isLoadingData = false;
+      _isSyncing = false;
+      if (!silent) {
+        _isLoadingData = false;
+      }
       notifyListeners();
+      if (_pendingSilentResync) {
+        _pendingSilentResync = false;
+        final nextRepo = _repo;
+        if (nextRepo != null && !_useMockData) {
+          unawaited(loadFromSupabase(nextRepo, silent: true));
+        }
+      }
     }
+  }
+
+  void _startLiveSyncTimer() {
+    if (_useMockData || _repo == null || Env.appEnv == 'test') return;
+    if (_liveSyncTimer != null) return;
+    _liveSyncTimer = Timer.periodic(
+      const Duration(seconds: 4),
+      (_) => unawaited(refreshSilent()),
+    );
+  }
+
+  void _stopLiveSyncTimer() {
+    _liveSyncTimer?.cancel();
+    _liveSyncTimer = null;
+  }
+
+  Future<void> refreshSilent() async {
+    final repo = _repo;
+    if (repo == null || _useMockData) return;
+    await loadFromSupabase(repo, silent: true);
   }
 
   Future<void> retrySync() async {
@@ -528,19 +704,56 @@ class AppStore extends ChangeNotifier {
   }
 
   void clearSessionData() {
+    _stopLiveSyncTimer();
+    _stopIncomingCallListener();
+    _cleanupWebRtc();
+    _activeCall = null;
+    _dismissedCallIds.clear();
     _repo?.unsubscribeRealtime();
     _authContext = null;
     _serverReliability = null;
+    _localAvatarBytes = null;
+    _userLat = null;
+    _userLng = null;
+    _pendingInvitations = const [];
+    _tenantCallSettings = const TenantCallSettings();
+    _dataError = null;
     _role = Role.player;
     _flags = const AppFlags();
     if (!_useMockData) {
+      _pitches = <Pitch>[];
       _bookings = <Booking>[];
+      _reviews = <Review>[];
       _notices = <Notice>[];
       _staff = <StaffMember>[];
       _tenants = <Tenant>[];
       _disputes = <AttendanceDispute>[];
       _passes = <String, BookingVerificationPass>{};
+      _favorites = <String>[];
+      _blocks = <BlockSlot>[];
+      _activity = <ActivityEvent>[];
+      _pitchWeeklyHours = <String, List<DayHours>>{};
+      _pitchClosures = <String, List<Closure>>{};
+      _closures = <Closure>[];
       _activeTenantId = '';
+      final savedLocale = _userSelectedLocale ?? _profile.locale;
+      _profile = PlayerProfile(
+        id: '',
+        name: 'Player',
+        email: '',
+        emailVerified: false,
+        city: '',
+        position: 'Midfielder',
+        locale: savedLocale,
+      );
+      _business = const BusinessSettingsData(
+        name: '',
+        email: '',
+        city: '',
+        address: '',
+        autoAccept: false,
+        policy: '6h',
+      );
     }
     notifyListeners();
   }
@@ -589,7 +802,33 @@ class AppStore extends ChangeNotifier {
     ];
   }
 
-  Pitch pitchById(String id) => _pitches.firstWhere((p) => p.id == id);
+  Pitch pitchById(String id) =>
+      maybePitchById(id) ??
+      Pitch(
+        id: id,
+        name: 'Football Pitch',
+        city: 'Casablanca',
+        area: '',
+        address: '',
+        format: PitchFormat.f5v5,
+        surface: 'Artificial Turf',
+        price: 200,
+        peakPrice: 250,
+        weekendPrice: 250,
+        peakFrom: 18,
+        rating: 0,
+        reviewCount: 0,
+        distance: 0,
+        images: const [],
+        facilities: const [],
+        open: '08:00',
+        close: '23:00',
+        description: '',
+        status: PitchStatus.published,
+        tenantId: '',
+        x: 50,
+        y: 50,
+      );
 
   Pitch? maybePitchById(String id) {
     for (final p in _pitches) {
@@ -600,19 +839,92 @@ class AppStore extends ChangeNotifier {
 
   DayHoursResult dayHours(String pitchId, String date) {
     final p = pitchById(pitchId);
-    var open = toMin(p.open);
-    var close = toMin(p.close, isClose: true);
-    if (p.tenantId == _activeTenantId) {
-      for (final c in _closures) {
+
+    // 1. Check pitch-specific or active-tenant custom holiday / closed date first.
+    final pitchClosed = _pitchClosures[pitchId];
+    if (pitchClosed != null) {
+      for (final c in pitchClosed) {
         if (c.date == date) {
           return DayHoursResult(
-            open: open,
-            close: close,
+            open: 0,
+            close: 1440,
             closed: true,
             reason: c.label,
           );
         }
       }
+    }
+    if (p.tenantId == _activeTenantId) {
+      for (final c in _closures) {
+        if (c.date == date) {
+          return DayHoursResult(
+            open: 0,
+            close: 1440,
+            closed: true,
+            reason: c.label,
+          );
+        }
+      }
+    }
+
+    // 2. Live Supabase per-weekday opening hours (`pitch_opening_hours`).
+    if (!_useMockData) {
+      final weekly = _pitchWeeklyHours[pitchId] ??
+          (p.tenantId == _activeTenantId ? _hours : null);
+      if (weekly != null && weekly.length == 7) {
+        final d = weekly[weekdayIdx(date)];
+        if (!d.on) {
+          return DayHoursResult(
+            open: 0,
+            close: 0,
+            closed: true,
+            reason: 'Closed on ${fmtDate(date, weekdayOnly: true)}s',
+          );
+        }
+        final isDay24h =
+            d.open == '00:00' && (d.close == '00:00' || d.close == '24:00');
+        if (isDay24h) {
+          return const DayHoursResult(
+            open: 0,
+            close: 1440,
+            closed: false,
+            reason: '',
+          );
+        }
+        final open = toMin(d.open);
+        final close = toMin(d.close, isClose: true);
+        return DayHoursResult(
+          open: open,
+          close: close,
+          closed: close <= open,
+          reason: close <= open ? 'No opening hours set' : '',
+        );
+      }
+    }
+
+    if (p.is24Hours) {
+      if (_useMockData && p.tenantId == _activeTenantId) {
+        final d = _hours[weekdayIdx(date)];
+        if (!d.on) {
+          return DayHoursResult(
+            open: 0,
+            close: 0,
+            closed: true,
+            reason: 'Closed on ${fmtDate(date, weekdayOnly: true)}s',
+          );
+        }
+      }
+      return const DayHoursResult(
+        open: 0,
+        close: 1440,
+        closed: false,
+        reason: '',
+      );
+    }
+
+    var open = toMin(p.open);
+    var close = toMin(p.close, isClose: true);
+    if (_useMockData && p.tenantId == _activeTenantId) {
       final d = _hours[weekdayIdx(date)];
       if (!d.on) {
         return DayHoursResult(
@@ -622,8 +934,12 @@ class AppStore extends ChangeNotifier {
           reason: 'Closed on ${fmtDate(date, weekdayOnly: true)}s',
         );
       }
-      open = max(open, toMin(d.open));
-      close = min(close, toMin(d.close, isClose: true));
+      final isDay24h =
+          d.open == '00:00' && (d.close == '00:00' || d.close == '24:00');
+      if (!isDay24h) {
+        open = max(open, toMin(d.open));
+        close = min(close, toMin(d.close, isClose: true));
+      }
     }
     return DayHoursResult(
       open: open,
@@ -685,6 +1001,95 @@ class AppStore extends ChangeNotifier {
     return slotsFor(pitchId, d)
         .where((t) => slotState(pitchId, d, t) == SlotState.available)
         .length;
+  }
+
+  DateTime _slotDateTime(String date, String time) {
+    final dp = date.split('-');
+    final tp = time.split(':');
+    final y = dp.isNotEmpty ? int.tryParse(dp[0]) ?? DateTime.now().year : DateTime.now().year;
+    final m = dp.length > 1 ? int.tryParse(dp[1]) ?? DateTime.now().month : DateTime.now().month;
+    final d = dp.length > 2 ? int.tryParse(dp[2]) ?? DateTime.now().day : DateTime.now().day;
+    final hh = tp.isNotEmpty ? int.tryParse(tp[0]) ?? 18 : 18;
+    final mm = tp.length > 1 ? int.tryParse(tp[1]) ?? 0 : 0;
+    return DateTime(y, m, d, hh, mm);
+  }
+
+  /// Creates a booking and persists it directly to Supabase (`create_booking` RPC)
+  /// when running in live mode so owners see it immediately and QR/calls work.
+  Future<Booking> createBookingLive({
+    required String pitchId,
+    required String date,
+    required String time,
+    required int duration,
+    required int price,
+    required String name,
+  }) async {
+    if (_useMockData || _repo == null) {
+      return createBooking(
+        pitchId: pitchId,
+        date: date,
+        time: time,
+        duration: duration,
+        price: price,
+        name: name,
+      );
+    }
+
+    final p = pitchById(pitchId);
+    final startAt = _slotDateTime(date, time);
+    final endAt = startAt.add(Duration(minutes: duration));
+    final raw = await _repo!.createBooking(
+      pitchId: pitchId,
+      startAt: startAt,
+      endAt: endAt,
+      source: 'mobile_app',
+      playerId: _profile.id.isNotEmpty ? _profile.id : null,
+      note: 'Booked by $name',
+    );
+
+    final id = (raw['id'] ?? raw['booking_id'] ?? newId('b')).toString();
+    final statusStr = (raw['status'] ?? 'pending').toString();
+    final status = statusStr == 'confirmed'
+        ? BookingStatus.confirmed
+        : BookingStatus.pending;
+    final cleanCode = id.replaceAll('-', '').toUpperCase();
+    final code = cleanCode.length >= 4
+        ? 'PG-${cleanCode.substring(cleanCode.length - 4)}'
+        : bookingCode();
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    final b = Booking(
+      id: id,
+      code: code,
+      pitchId: pitchId,
+      date: date,
+      time: time,
+      duration: duration,
+      price: (raw['total_price'] is num)
+          ? (raw['total_price'] as num).round()
+          : price,
+      customer: BookingCustomer(
+        name: name,
+        email: _profile.email,
+        id: _profile.id,
+      ),
+      status: status,
+      source: BookingSource.app,
+      paymentCollected: false,
+      timeline: [
+        TimelineEntry(label: 'Booking requested', at: now),
+        if (status == BookingStatus.confirmed)
+          TimelineEntry(label: 'Auto-confirmed by venue', at: now),
+      ],
+      createdAt: now,
+    );
+    _bookings = [b, ..._bookings.where((x) => x.id != b.id)];
+    // Always prepare an arrival QR + PIN pass for the booking (fetched from
+    // Supabase when confirmed, or issued locally so the player sees their pass).
+    await loadPassForBooking(id);
+    _log('player', '$name requested ${p.name} · ${relDay(date)} $time');
+    notifyListeners();
+    return b;
   }
 
   Booking createBooking({
@@ -871,10 +1276,12 @@ class AppStore extends ChangeNotifier {
       );
     }
 
+    final staffLabel =
+        _useMockData ? 'Reda (staff)' : '${_profile.name} (staff)';
     final who = actor == Role.player
         ? b.customer.name
         : actor == Role.staff
-            ? 'Reda (staff)'
+            ? staffLabel
             : actor == Role.admin
                 ? 'Admin'
                 : _business.name;
@@ -905,7 +1312,7 @@ class AppStore extends ChangeNotifier {
             case BookingStatus.cancelled:
               await repo.cancelBooking(id);
             case BookingStatus.completed:
-              await repo.completeBooking(id);
+              await repo.completeBooking(id, cashAmount: b.price.toDouble());
             case BookingStatus.checkedIn:
               await repo.recordAttendance(bookingId: id, status: 'checked_in');
             case BookingStatus.noShow:
@@ -957,9 +1364,67 @@ class AppStore extends ChangeNotifier {
     _bookings = [b, ..._bookings];
     _log(
       actor.name,
-      '${actor == Role.staff ? 'Reda' : _business.name} registered walk-in $name · ${pitchById(pitchId).name} $time',
+      '${actor == Role.staff ? (_useMockData ? 'Reda' : _profile.name) : _business.name} registered walk-in $name · ${pitchById(pitchId).name} $time',
     );
     notifyListeners();
+
+    if (!_useMockData && _repo != null) {
+      final repo = _repo!;
+      final startAt = _slotDateTime(date, time);
+      final endAt = startAt.add(Duration(minutes: duration));
+      unawaited(() async {
+        try {
+          final created = await repo.createBooking(
+            pitchId: pitchId,
+            startAt: startAt,
+            endAt: endAt,
+            source: 'walk_in',
+            guestName: name,
+          );
+          final realId = (created['id'] ?? '').toString();
+          if (realId.isNotEmpty) {
+            if (paid) {
+              try {
+                await repo.recordCashPayment(
+                  bookingId: realId,
+                  amount: price.toDouble(),
+                );
+                await repo.recordAttendance(
+                  bookingId: realId,
+                  status: 'checked_in',
+                );
+              } catch (_) {}
+            }
+            _bookings = _bookings
+                .map(
+                  (x) => x.id == b.id
+                      ? Booking(
+                          id: realId,
+                          code: x.code,
+                          pitchId: x.pitchId,
+                          date: x.date,
+                          time: x.time,
+                          duration: x.duration,
+                          price: x.price,
+                          customer: x.customer,
+                          status: x.status,
+                          source: x.source,
+                          paymentCollected: x.paymentCollected,
+                          timeline: x.timeline,
+                          createdAt: x.createdAt,
+                          reviewed: x.reviewed,
+                          verificationMethod: x.verificationMethod,
+                        )
+                      : x,
+                )
+                .toList();
+            notifyListeners();
+          }
+        } catch (e) {
+          toast('Walk-in sync error: $e', ToastTone.error);
+        }
+      }());
+    }
     return b;
   }
 
@@ -1009,6 +1474,20 @@ class AppStore extends ChangeNotifier {
     }
     _log('player', '${_profile.name} reviewed ${p.name} · $rating★');
     notifyListeners();
+    if (!_useMockData && _repo != null && bookingId != null) {
+      final repo = _repo!;
+      unawaited(() async {
+        try {
+          await repo.submitReview(
+            bookingId: bookingId,
+            rating: rating,
+            comment: text,
+          );
+        } catch (e) {
+          toast('Review sync error: $e', ToastTone.error);
+        }
+      }());
+    }
   }
 
   void setDayHours(List<int> days, {bool? on, String? open, String? close}) {
@@ -1019,26 +1498,129 @@ class AppStore extends ChangeNotifier {
         else
           _hours[i],
     ];
+    final tenantPitchIds = _pitches
+        .where((p) => p.tenantId == _activeTenantId)
+        .map((p) => p.id)
+        .toList();
+    for (final pid in tenantPitchIds) {
+      _pitchWeeklyHours[pid] = List<DayHours>.from(_hours);
+    }
+    if (open != null || close != null) {
+      final firstOpen = _hours.where((d) => d.on).firstOrNull;
+      if (firstOpen != null) {
+        _pitches = _pitches
+            .map(
+              (p) => p.tenantId == _activeTenantId
+                  ? p.copyWith(open: firstOpen.open, close: firstOpen.close)
+                  : p,
+            )
+            .toList();
+      }
+    }
     _log(
       'owner',
       '${_business.name} updated opening hours (${days.map((i) => weekdays[i]).join(', ')})',
     );
     notifyListeners();
+
+    if (!_useMockData &&
+        _repo != null &&
+        _activeTenantId.isNotEmpty &&
+        tenantPitchIds.isNotEmpty) {
+      final repo = _repo!;
+      final snapshot = List<DayHours>.from(_hours);
+      unawaited(() async {
+        try {
+          await repo.saveTenantOpeningHours(
+            tenantId: _activeTenantId,
+            pitchIds: tenantPitchIds,
+            hours: snapshot,
+          );
+        } catch (e) {
+          toast('Hours sync error: $e', ToastTone.error);
+        }
+      }());
+    }
   }
 
   void addClosure(String date, String label) {
+    final created = Closure(id: newId('c'), date: date, label: label);
     final list = [
       ..._closures.where((x) => x.date != date),
-      Closure(id: newId('c'), date: date, label: label),
+      created,
     ]..sort((a, b) => a.date.compareTo(b.date));
     _closures = list;
+
+    final tenantPitchIds = _pitches
+        .where((p) => p.tenantId == _activeTenantId)
+        .map((p) => p.id)
+        .toList();
+    for (final pid in tenantPitchIds) {
+      final existing = _pitchClosures[pid] ?? const <Closure>[];
+      _pitchClosures[pid] = [
+        ...existing.where((x) => x.date != date),
+        created,
+      ]..sort((a, b) => a.date.compareTo(b.date));
+    }
+
     _log('owner', '${_business.name} closed the venue on ${fmtDate(date)} · $label');
     notifyListeners();
+
+    if (!_useMockData &&
+        _repo != null &&
+        _activeTenantId.isNotEmpty &&
+        tenantPitchIds.isNotEmpty) {
+      final repo = _repo!;
+      unawaited(() async {
+        try {
+          await repo.saveTenantClosure(
+            tenantId: _activeTenantId,
+            pitchIds: tenantPitchIds,
+            date: date,
+            reason: label,
+            createdBy: _profile.id.isNotEmpty ? _profile.id : null,
+          );
+        } catch (e) {
+          toast('Holiday save error: $e', ToastTone.error);
+        }
+      }());
+    }
   }
 
   void removeClosure(String id) {
+    final target = _closures.where((c) => c.id == id).firstOrNull;
     _closures = _closures.where((c) => c.id != id).toList();
+    if (target != null) {
+      final tenantPitchIds = _pitches
+          .where((p) => p.tenantId == _activeTenantId)
+          .map((p) => p.id)
+          .toList();
+      for (final pid in tenantPitchIds) {
+        final existing = _pitchClosures[pid];
+        if (existing != null) {
+          _pitchClosures[pid] =
+              existing.where((c) => c.date != target.date).toList();
+        }
+      }
+    }
     notifyListeners();
+
+    if (!_useMockData &&
+        _repo != null &&
+        _activeTenantId.isNotEmpty &&
+        target != null) {
+      final repo = _repo!;
+      unawaited(() async {
+        try {
+          await repo.deleteTenantClosure(
+            tenantId: _activeTenantId,
+            date: target.date,
+          );
+        } catch (e) {
+          toast('Could not reopen day in DB: $e', ToastTone.error);
+        }
+      }());
+    }
   }
 
   void setFlag({
@@ -1073,6 +1655,18 @@ class AppStore extends ChangeNotifier {
         .map((r) => r.id == id ? r.copyWith(reply: reply) : r)
         .toList();
     notifyListeners();
+    if (!_useMockData && _repo != null && _activeTenantId.isNotEmpty) {
+      unawaited(
+        _repo!
+            .replyToReview(
+              tenantId: _activeTenantId,
+              reviewId: id,
+              responderId: _profile.id,
+              body: reply,
+            )
+            .catchError((e) => toast('Reply sync error: $e', ToastTone.error)),
+      );
+    }
   }
 
   void moderateReview(String id, bool remove) {
@@ -1082,6 +1676,16 @@ class AppStore extends ChangeNotifier {
             .map((r) => r.id == id ? r.copyWith(flagged: false) : r)
             .toList();
     notifyListeners();
+    if (!_useMockData && _repo != null) {
+      unawaited(
+        _repo!
+            .adminModerateReview(
+              reviewId: id,
+              status: remove ? 'removed' : 'approved',
+            )
+            .catchError((e) => toast('Moderation sync error: $e', ToastTone.error)),
+      );
+    }
   }
 
   void savePitch(Pitch p, bool isNew) {
@@ -1139,8 +1743,26 @@ class AppStore extends ChangeNotifier {
   }
 
   void updatePitch(String id, Pitch Function(Pitch current) updater) {
-    _pitches = _pitches.map((x) => x.id == id ? updater(x) : x).toList();
+    Pitch? updated;
+    _pitches = _pitches.map((x) {
+      if (x.id == id) {
+        updated = updater(x);
+        return updated!;
+      }
+      return x;
+    }).toList();
     notifyListeners();
+    if (!_useMockData &&
+        _repo != null &&
+        updated != null &&
+        _activeTenantId.isNotEmpty) {
+      final savedPitch = updated!;
+      unawaited(
+        _repo!
+            .savePitchPricing(tenantId: _activeTenantId, pitch: savedPitch)
+            .catchError((e) => toast('Pricing sync error: $e', ToastTone.error)),
+      );
+    }
   }
 
   void moderatePitch(String id, PitchStatus status) {
@@ -1164,6 +1786,16 @@ class AppStore extends ChangeNotifier {
       'Admin ${status == PitchStatus.published ? 'approved' : 'rejected'} ${p.name}',
     );
     notifyListeners();
+    if (!_useMockData && _repo != null) {
+      unawaited(
+        _repo!
+            .adminReviewPitch(
+              pitchId: id,
+              approve: status == PitchStatus.published,
+            )
+            .catchError((e) => toast('Review sync error: $e', ToastTone.error)),
+      );
+    }
   }
 
   void toggleBlock(String pitchId, String date, String time,
@@ -1227,6 +1859,33 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> Function(String displayName, String? username)?
+      onSyncProfileToClerk;
+  Future<void> Function(Uint8List bytes, String extension)?
+      onSyncAvatarToClerk;
+  Future<void> Function({required bool fromSupabase})?
+      onAccountRemovedExternally;
+  Future<bool> Function()? onVerifyClerkSessionAlive;
+
+  Future<void> _triggerExternalAccountRemoval({
+    required bool fromSupabase,
+  }) async {
+    if (_handlingAccountRemoval) return;
+    _handlingAccountRemoval = true;
+    try {
+      _stopLiveSyncTimer();
+      _stopIncomingCallListener();
+      _repo?.unsubscribeRealtime();
+      if (onAccountRemovedExternally != null) {
+        await onAccountRemovedExternally!(fromSupabase: fromSupabase);
+      } else {
+        clearSessionData();
+      }
+    } finally {
+      _handlingAccountRemoval = false;
+    }
+  }
+
   void setProfile(PlayerProfile p) {
     _profile = p;
     notifyListeners();
@@ -1259,6 +1918,28 @@ class AppStore extends ChangeNotifier {
         );
       } catch (_) {}
     }
+  }
+
+  void _syncSelfInStaffList({String? name, String? avatarUrl}) {
+    if (_staff.isEmpty) return;
+    final myId = _profile.id;
+    final myEmail = _profile.email.trim().toLowerCase();
+    final myMemberId = activeWorkspace?.memberId ?? '';
+    _staff = _staff.map((m) {
+      final matchesUser = myId.isNotEmpty && m.userId == myId;
+      final matchesMember = myMemberId.isNotEmpty && m.id == myMemberId;
+      final matchesEmail =
+          myEmail.isNotEmpty && m.email.trim().toLowerCase() == myEmail;
+      final matchesOwner =
+          m.isOwner && canAccessRole(Role.owner) && !_useMockData;
+      if (matchesUser || matchesMember || matchesEmail || matchesOwner) {
+        return m.copyWith(
+          name: (name != null && name.trim().isNotEmpty) ? name.trim() : null,
+          avatarUrl: avatarUrl,
+        );
+      }
+      return m;
+    }).toList();
   }
 
   /// Uploads a player's avatar photo to Supabase Storage (`avatars` bucket) and
@@ -1299,16 +1980,53 @@ class AppStore extends ChangeNotifier {
       extension: extension,
     );
     _profile = _profile.copyWith(avatarUrl: url);
+    _syncSelfInStaffList(avatarUrl: url);
     notifyListeners();
-    toast('Profile photo saved');
+    // Sync avatar image directly to Clerk (Web JS SDK or native `clerk_auth` SDK).
+    var clerkSynced = false;
+    String? clerkErr;
+    if (onSyncAvatarToClerk != null) {
+      try {
+        await onSyncAvatarToClerk!(bytes, extension);
+        clerkSynced = true;
+      } catch (e) {
+        clerkErr = e.toString().replaceFirst('Exception: ', '');
+        debugPrint('Clerk avatar SDK sync failed, falling back to Edge Function: $e');
+      }
+    }
+    if (!clerkSynced) {
+      final mime = switch (extension.toLowerCase()) {
+        'png' => 'image/png',
+        'webp' => 'image/webp',
+        _ => 'image/jpeg',
+      };
+      try {
+        await _repo!.syncProfileUpdateToClerkEdge(
+          avatarBytes: bytes,
+          avatarMimeType: mime,
+        );
+      } catch (_) {}
+    }
+    toast(
+      clerkSynced
+          ? 'Profile photo saved & synced to Clerk'
+          : (clerkErr != null
+              ? 'Photo saved in app · Clerk sync: $clerkErr'
+              : 'Profile photo saved'),
+    );
     return url;
   }
 
   /// Updates the player's profile in state AND persists editable fields
-  /// to Supabase (`public.profiles`, `public.player_profiles`, `public.player_preferences`).
-  Future<void> savePlayerProfile(PlayerProfile p) async {
+  /// to Supabase (`public.profiles`, `public.player_profiles`, `public.player_preferences`)
+  /// and Clerk (`clerk.user.update` / `auth.updateUser`).
+  /// Returns `true` when Clerk also accepted the profile sync.
+  Future<bool> savePlayerProfile(PlayerProfile p) async {
     _profile = p;
+    _syncSelfInStaffList(name: p.name, avatarUrl: p.avatarUrl);
     notifyListeners();
+    var clerkSynced = false;
+    String? clerkErr;
     if (!_useMockData && _repo != null && _profile.id.isNotEmpty) {
       try {
         await _repo!.updatePlayerProfile(
@@ -1323,7 +2041,36 @@ class AppStore extends ChangeNotifier {
       } catch (e) {
         toast('Could not save profile to Supabase: $e', ToastTone.error);
       }
+      if (onSyncProfileToClerk != null) {
+        try {
+          await onSyncProfileToClerk!(p.name, p.username);
+          clerkSynced = true;
+        } catch (e) {
+          clerkErr = e.toString().replaceFirst('Exception: ', '');
+          debugPrint('Clerk profile SDK sync failed, falling back to Edge Function: $e');
+        }
+      }
+      if (!clerkSynced) {
+        try {
+          await _repo!.syncProfileUpdateToClerkEdge(
+            displayName: p.name,
+            username: p.username,
+          );
+        } catch (_) {}
+      }
+      if (_activeTenantId.isNotEmpty) {
+        unawaited(() async {
+          try {
+            _staff = await _repo!.listTenantMembers(_activeTenantId);
+            notifyListeners();
+          } catch (_) {}
+        }());
+      }
+      if (clerkErr != null) {
+        toast('Saved in Supabase · Clerk sync: $clerkErr', ToastTone.info);
+      }
     }
+    return clerkSynced;
   }
 
   /// Completes first-time player profile onboarding after account creation,
@@ -1376,6 +2123,23 @@ class AppStore extends ChangeNotifier {
           preferredFormatCode: preferredFormat,
         );
       }
+      if (onSyncProfileToClerk != null && cleanName.isNotEmpty) {
+        var clerkSynced = false;
+        try {
+          await onSyncProfileToClerk!(cleanName, _profile.username);
+          clerkSynced = true;
+        } catch (e) {
+          debugPrint('Clerk onboarding profile sync failed: $e');
+        }
+        if (!clerkSynced) {
+          unawaited(
+            _repo!.syncProfileUpdateToClerkEdge(
+              displayName: cleanName,
+              username: _profile.username,
+            ),
+          );
+        }
+      }
     }
 
     _profile = _profile.copyWith(
@@ -1403,22 +2167,188 @@ class AppStore extends ChangeNotifier {
 
   void setBusiness(BusinessSettingsData b) {
     _business = b;
+    _tenants = _tenants
+        .map((t) => t.id == _activeTenantId ? t.copyWith(name: b.name) : t)
+        .toList();
     notifyListeners();
+    if (!_useMockData && _repo != null && _activeTenantId.isNotEmpty) {
+      final hrs = b.policy == '2h' ? 2 : (b.policy == '6h' ? 6 : 24);
+      unawaited(
+        _repo!
+            .saveBusinessSettings(
+              tenantId: _activeTenantId,
+              name: b.name,
+              autoAccept: b.autoAccept,
+              freeCancellationHours: hrs,
+            )
+            .catchError(
+              (e) => toast('Settings sync error: $e', ToastTone.error),
+            ),
+      );
+    }
   }
 
   void setSettings(PlayerAppSettings s) {
+    final visChanged = s.publicProfile != _settings.publicProfile;
     _settings = s;
+    if (visChanged) {
+      _profile = _profile.copyWith(
+        visibility: s.publicProfile ? 'public' : 'private',
+      );
+    }
     notifyListeners();
+    if (Env.appEnv != 'test') {
+      unawaited(() async {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(
+            'sirtl3b_player_settings',
+            jsonEncode({
+              'bookingUpdates': s.bookingUpdates,
+              'reminders': s.reminders,
+              'promos': s.promos,
+              'publicProfile': s.publicProfile,
+              'location': s.location,
+            }),
+          );
+        } catch (_) {}
+      }());
+    }
+    if (visChanged && !_useMockData && _repo != null && _profile.id.isNotEmpty) {
+      unawaited(
+        _repo!
+            .updatePlayerVisibility(
+              profileId: _profile.id,
+              visibility: s.publicProfile ? 'public' : 'private',
+            )
+            .catchError((_) {}),
+      );
+    }
+  }
+
+  /// Exports a real JSON snapshot of the user's account, preferences, bookings,
+  /// and reviews for GDPR/account portability.
+  String exportMyDataJson() {
+    final mine = _bookings.where((b) => b.customer.id == _profile.id).toList();
+    final myReviews =
+        _reviews.where((r) => r.author == _profile.name).toList();
+    final payload = {
+      'exported_at': DateTime.now().toUtc().toIso8601String(),
+      'profile': {
+        'id': _profile.id,
+        'name': _profile.name,
+        'email': _profile.email,
+        'city': _profile.city,
+        'position': _profile.position,
+        'bio': _profile.bio,
+        'visibility': _profile.visibility,
+        'locale': _profile.locale,
+      },
+      'settings': {
+        'booking_updates': _settings.bookingUpdates,
+        'match_reminders': _settings.reminders,
+        'offers_news': _settings.promos,
+        'public_profile': _settings.publicProfile,
+        'precise_location': _settings.location,
+      },
+      'bookings': [
+        for (final b in mine)
+          {
+            'code': b.code,
+            'pitch': pitchById(b.pitchId).name,
+            'date': b.date,
+            'time': b.time,
+            'duration_min': b.duration,
+            'price_dh': b.price,
+            'status': b.status.key,
+          },
+      ],
+      'reviews': [
+        for (final r in myReviews)
+          {
+            'pitch': pitchById(r.pitchId).name,
+            'rating': r.rating,
+            'comment': r.text,
+          },
+      ],
+    };
+    return const JsonEncoder.withIndent('  ').convert(payload);
+  }
+
+  /// Permanently deletes the signed-in user's account in Supabase (and triggers
+  /// Clerk deletion via Edge Function when deployed).
+  Future<void> deleteOwnAccount() async {
+    _stopLiveSyncTimer();
+    _stopIncomingCallListener();
+    _repo?.unsubscribeRealtime();
+    if (!_useMockData && _repo != null && _profile.id.isNotEmpty) {
+      try {
+        await _repo!.deleteOwnAccount(profileId: _profile.id);
+      } catch (e) {
+        toast('Account deletion sync warning: $e', ToastTone.error);
+      }
+    }
+  }
+
+  /// Soft-deactivates the user's Supabase profile when confirming account deletion.
+  Future<void> deactivateOwnAccount() async => deleteOwnAccount();
+
+  /// Sends a real booking reminder / notification to a player (persisted to
+  /// Supabase `public.notifications` so the player receives it live).
+  Future<void> notifyPlayer({
+    required String recipientId,
+    required String recipientName,
+    required String title,
+    required String body,
+    String? bookingId,
+  }) async {
+    if (!_useMockData &&
+        _repo != null &&
+        _activeTenantId.isNotEmpty &&
+        recipientId.isNotEmpty &&
+        recipientId.contains('-')) {
+      try {
+        await _repo!.sendPlayerNotification(
+          recipientId: recipientId,
+          tenantId: _activeTenantId,
+          title: title,
+          body: body,
+          bookingId: bookingId,
+        );
+        toast('Notification sent to $recipientName');
+        return;
+      } catch (e) {
+        toast('Could not send notification: $e', ToastTone.error);
+        return;
+      }
+    }
+    _notify(
+      audience: NoticeAudience.player,
+      type: NoticeType.reminder,
+      title: title,
+      body: body,
+      bookingId: bookingId,
+    );
+    notifyListeners();
+    toast('Notification sent to $recipientName', ToastTone.info);
   }
 
   /// Switches the app language (`en`, `fr`, `ar`), flips RTL when Arabic,
-  /// and persists `locale` to `public.profiles` in Supabase.
+  /// and persists `locale` to local storage & `public.profiles` in Supabase.
   Future<void> setLocale(String localeOrLabel) async {
     final code = AppL10n.normalize(localeOrLabel);
     final label = AppL10n.labelFor(code);
+    _userSelectedLocale = code;
     _profile = _profile.copyWith(locale: code);
     _settings = _settings.copyWith(language: label);
     notifyListeners();
+
+    if (Env.appEnv != 'test') {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('sirtl3b_locale', code);
+      } catch (_) {}
+    }
 
     if (!_useMockData && _repo != null) {
       try {
@@ -1434,7 +2364,7 @@ class AppStore extends ChangeNotifier {
           await _repo!.updateLocale(profileId: profileId, locale: code);
         }
       } catch (e) {
-        toast('Could not save language to Supabase: $e', ToastTone.error);
+        toast('Language changed locally (DB sync: $e)', ToastTone.info);
         return;
       }
     }
@@ -1959,65 +2889,275 @@ class AppStore extends ChangeNotifier {
     return _activeCall!;
   }
 
+  void _startIncomingCallListener(String profileId) {
+    if (_useMockData ||
+        _repo == null ||
+        profileId.isEmpty ||
+        Env.appEnv == 'test') {
+      return;
+    }
+    if (_listeningIncomingProfileId == profileId &&
+        _incomingCallPollTimer != null) {
+      return;
+    }
+    _stopIncomingCallListener();
+    _listeningIncomingProfileId = profileId;
+
+    _incomingCallChannel = _repo!.subscribeToIncomingCalls(
+      profileId: profileId,
+      onIncomingCall: (row) => _handleIncomingCallRow(row),
+    );
+
+    // Lightweight 2s polling backup so incoming calls ALWAYS ring even if
+    // `booking_call_sessions` is not enabled in the Realtime publication.
+    _incomingCallPollTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) async {
+        if (_repo == null || _activeCall != null) return;
+        final row = await _repo!.fetchActiveIncomingCall(profileId);
+        if (row != null) _handleIncomingCallRow(row);
+      },
+    );
+  }
+
+  void _stopIncomingCallListener() {
+    _incomingCallPollTimer?.cancel();
+    _incomingCallPollTimer = null;
+    _repo?.unsubscribeChannel(_incomingCallChannel);
+    _incomingCallChannel = null;
+    _listeningIncomingProfileId = null;
+  }
+
+  void _handleIncomingCallRow(Map<String, dynamic> row) {
+    final callId = (row['id'] ?? '').toString();
+    if (callId.isEmpty || _dismissedCallIds.contains(callId)) return;
+    final status = BookingCallStatus.fromDb(row['status']?.toString());
+    if (status != BookingCallStatus.ringing) return;
+    if (_activeCall != null) return;
+
+    final callerId = (row['caller_id'] ?? '').toString();
+    final calleeId = (row['callee_id'] ?? '').toString();
+    if (callerId == _profile.id) return;
+
+    final bookingId = (row['booking_id'] ?? '').toString();
+    final booking = _bookings.where((x) => x.id == bookingId).firstOrNull;
+    final pitch = booking != null ? maybePitchById(booking.pitchId) : null;
+    final callerRole = (row['caller_role'] ?? 'player').toString();
+    final peerName = callerRole == 'player'
+        ? (booking?.customer.name ?? 'Player')
+        : (pitch?.name ?? 'Pitch Owner');
+    final pitchName = pitch?.name ?? 'SIR TL3B Pitch';
+    final label = booking != null
+        ? '${relDay(booking.date)} · ${booking.time}'
+        : 'Booking voice call';
+
+    _activeCall = BookingCallSession(
+      id: callId,
+      bookingId: bookingId,
+      tenantId: (row['tenant_id'] ?? '').toString(),
+      callerId: callerId,
+      calleeId: calleeId,
+      callerRole: callerRole,
+      peerName: peerName,
+      pitchName: pitchName,
+      bookingLabel: label,
+      status: BookingCallStatus.ringing,
+      isIncoming: true,
+      startedAt: DateTime.now(),
+    );
+    _subscribeActiveCall(callId);
+    notifyListeners();
+  }
+
   void _subscribeActiveCall(String callId) {
     if (_repo == null) return;
     _repo!.unsubscribeChannel(_callChannel);
+    _activeCallPollTimer?.cancel();
     _callChannel = _repo!.subscribeToCallSignals(
       callId: callId,
-      onSignal: (sig) async {
-        final sender = sig['sender_id']?.toString();
-        if (sender == _profile.id) return;
-        final type = sig['signal_type']?.toString();
-        final payload = sig['payload'] is Map
-            ? Map<String, dynamic>.from(sig['payload'] as Map)
-            : const <String, dynamic>{};
-        if (type == 'answer' && payload['sdp'] != null) {
-          await _webrtc?.setRemoteAnswer(
-            sdp: payload['sdp'].toString(),
-            type: payload['type']?.toString() ?? 'answer',
-          );
-        } else if (type == 'ice_candidate' && payload.isNotEmpty) {
-          await _webrtc?.addIceCandidate(payload);
-        }
-      },
-      onSessionUpdate: (row) {
-        if (_activeCall == null) return;
-        final nextStatus =
-            BookingCallStatus.fromDb(row['status']?.toString());
-        _activeCall = _activeCall!.copyWith(
-          status: nextStatus,
-          answeredAt: nextStatus == BookingCallStatus.accepted
-              ? DateTime.now()
-              : _activeCall!.answeredAt,
-        );
-        if (nextStatus.isTerminal) {
-          _cleanupWebRtc();
-          _activeCall = null;
-          if (nextStatus == BookingCallStatus.cancelledByBooking) {
-            toast('Call ended because booking was cancelled or refused', ToastTone.info);
-          }
-        }
-        notifyListeners();
-      },
+      onSignal: (sig) => unawaited(_handleRemoteCallSignal(sig)),
+      onSessionUpdate: (row) => _handleCallSessionUpdate(row),
     );
+    // Immediate backfill + 1.2s polling backup so caller & callee NEVER miss
+    // an SDP offer/answer, ICE candidate, or hangup/accept update.
+    unawaited(_pollActiveCallOnce(callId));
+    if (Env.appEnv != 'test') {
+      _activeCallPollTimer = Timer.periodic(
+        const Duration(milliseconds: 1200),
+        (_) => unawaited(_pollActiveCallOnce(callId)),
+      );
+    }
+  }
+
+  Future<void> _pollActiveCallOnce(String callId) async {
+    final repo = _repo;
+    if (repo == null || _activeCall?.id != callId) return;
+    final session = await repo.fetchCallSession(callId);
+    if (session != null && _activeCall?.id == callId) {
+      _handleCallSessionUpdate(session);
+    }
+    if (_activeCall?.id != callId) return;
+    final signals = await repo.fetchCallSignals(callId);
+    for (final sig in signals) {
+      if (_activeCall?.id != callId) break;
+      await _handleRemoteCallSignal(sig);
+    }
+  }
+
+  void _handleCallSessionUpdate(Map<String, dynamic> row) {
+    final call = _activeCall;
+    if (call == null) return;
+    final nextStatus = BookingCallStatus.fromDb(row['status']?.toString());
+    if (nextStatus == call.status && !nextStatus.isTerminal) return;
+    _activeCall = call.copyWith(
+      status: nextStatus,
+      answeredAt: nextStatus == BookingCallStatus.accepted
+          ? (call.answeredAt ?? DateTime.now())
+          : call.answeredAt,
+    );
+    if (nextStatus.isTerminal) {
+      _dismissedCallIds.add(call.id);
+      _cleanupWebRtc();
+      _activeCall = null;
+      if (nextStatus == BookingCallStatus.cancelledByBooking) {
+        toast('Call ended because booking was cancelled or refused', ToastTone.info);
+      } else if (nextStatus == BookingCallStatus.rejected) {
+        toast('Call declined', ToastTone.info);
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> _handleRemoteCallSignal(Map<String, dynamic> sig) async {
+    final call = _activeCall;
+    if (call == null) return;
+    final sender = sig['sender_id']?.toString();
+    if (sender == _profile.id) return;
+
+    final sigId = (sig['id'] ?? '').toString();
+    if (sigId.isNotEmpty && !_processedSignalIds.add(sigId)) return;
+
+    final type = sig['signal_type']?.toString();
+    final payload = sig['payload'] is Map
+        ? Map<String, dynamic>.from(sig['payload'] as Map)
+        : const <String, dynamic>{};
+
+    if (type == 'offer' && payload['sdp'] != null) {
+      // Only answer once the callee has accepted and initialized WebRTC.
+      if (!call.isIncoming ||
+          call.status != BookingCallStatus.accepted ||
+          _webrtc == null) {
+        if (sigId.isNotEmpty) _processedSignalIds.remove(sigId);
+        return;
+      }
+      if (_remoteDescriptionSet || _answeringOffer) return;
+      _answeringOffer = true;
+      try {
+        final ans = await _webrtc!.acceptOfferAndCreateAnswer(
+          sdp: payload['sdp'].toString(),
+          type: payload['type']?.toString() ?? 'offer',
+        );
+        if (ans.ok && ans.sdp != null && _repo != null) {
+          _remoteDescriptionSet = true;
+          await _repo!.sendBookingCallSignal(
+            callId: call.id,
+            signalType: 'answer',
+            payload: {'sdp': ans.sdp, 'type': ans.type ?? 'answer'},
+          );
+          await _drainPendingRemoteCandidates();
+        }
+      } finally {
+        _answeringOffer = false;
+      }
+    } else if (type == 'answer' && payload['sdp'] != null) {
+      if (call.isIncoming || _webrtc == null || _remoteDescriptionSet) return;
+      final ok = await _webrtc!.setRemoteAnswer(
+        sdp: payload['sdp'].toString(),
+        type: payload['type']?.toString() ?? 'answer',
+      );
+      if (ok) {
+        _remoteDescriptionSet = true;
+        await _drainPendingRemoteCandidates();
+      }
+    } else if (type == 'ice_candidate' && payload.isNotEmpty) {
+      if (_webrtc == null || !_remoteDescriptionSet) {
+        _pendingRemoteCandidates.add(payload);
+      } else {
+        await _webrtc!.addIceCandidate(payload);
+      }
+    }
+  }
+
+  Future<void> _drainPendingRemoteCandidates() async {
+    if (_webrtc == null || _pendingRemoteCandidates.isEmpty) return;
+    final copy = List<Map<String, dynamic>>.from(_pendingRemoteCandidates);
+    _pendingRemoteCandidates.clear();
+    for (final c in copy) {
+      await _webrtc?.addIceCandidate(c);
+    }
   }
 
   Future<void> acceptIncomingCall() async {
     final call = _activeCall;
     if (call == null || call.status != BookingCallStatus.ringing) return;
+
     if (!_useMockData && _repo != null) {
+      _webrtc?.hangup();
+      _webrtc = createWebRtcAudioEngine();
+      _remoteDescriptionSet = false;
+      _answeringOffer = false;
+      _pendingRemoteCandidates.clear();
+
+      final initRes = await _webrtc!.initialize(
+        iceServers: Env.webrtcIceServers,
+        onIceCandidate: (cand) {
+          if (_repo != null && _activeCall != null) {
+            unawaited(
+              _repo!
+                  .sendBookingCallSignal(
+                    callId: _activeCall!.id,
+                    signalType: 'ice_candidate',
+                    payload: cand,
+                  )
+                  .catchError((_) {}),
+            );
+          }
+        },
+        onConnectionState: (state) {
+          if (_activeCall != null) {
+            _activeCall = _activeCall!.copyWith(connectionState: state);
+            notifyListeners();
+          }
+        },
+      );
+
+      if (!initRes.ok) {
+        toast(
+          initRes.error ?? 'Microphone access is required to answer calls.',
+          ToastTone.error,
+        );
+        await rejectIncomingCall();
+        return;
+      }
+
       await _repo!.respondBookingCall(callId: call.id, action: 'accept');
     }
+
     _activeCall = call.copyWith(
       status: BookingCallStatus.accepted,
       answeredAt: DateTime.now(),
     );
     notifyListeners();
+
+    if (!_useMockData && _repo != null) {
+      _subscribeActiveCall(call.id);
+    }
   }
 
   Future<void> rejectIncomingCall() async {
     final call = _activeCall;
     if (call == null) return;
+    _dismissedCallIds.add(call.id);
     if (!_useMockData && _repo != null) {
       unawaited(
         _repo!
@@ -2033,6 +3173,7 @@ class AppStore extends ChangeNotifier {
   Future<void> endActiveCall() async {
     final call = _activeCall;
     if (call == null) return;
+    _dismissedCallIds.add(call.id);
     if (!_useMockData && _repo != null) {
       unawaited(
         _repo!
@@ -2058,6 +3199,7 @@ class AppStore extends ChangeNotifier {
   /// is refused, cancelled, or expired.
   void terminateCallsForBooking(String bookingId) {
     if (_activeCall != null && _activeCall!.bookingId == bookingId) {
+      _dismissedCallIds.add(_activeCall!.id);
       _cleanupWebRtc();
       _activeCall = null;
       toast('Call ended · booking is no longer active', ToastTone.info);
@@ -2066,10 +3208,24 @@ class AppStore extends ChangeNotifier {
   }
 
   void _cleanupWebRtc() {
+    _activeCallPollTimer?.cancel();
+    _activeCallPollTimer = null;
     _repo?.unsubscribeChannel(_callChannel);
     _callChannel = null;
+    _processedSignalIds.clear();
+    _pendingRemoteCandidates.clear();
+    _remoteDescriptionSet = false;
+    _answeringOffer = false;
     _webrtc?.hangup();
     _webrtc = null;
+  }
+
+  @override
+  void dispose() {
+    _stopLiveSyncTimer();
+    _stopIncomingCallListener();
+    _cleanupWebRtc();
+    super.dispose();
   }
 
   void setPlan(PlanId id, BillingCycle billing) {
@@ -2080,6 +3236,17 @@ class AppStore extends ChangeNotifier {
     final title = id.key[0].toUpperCase() + id.key.substring(1);
     _log('owner', '${_business.name} switched to the $title plan (${billing.name})');
     notifyListeners();
+    if (!_useMockData && _repo != null && _activeTenantId.isNotEmpty) {
+      unawaited(
+        _repo!
+            .updateTenantSubscriptionPlan(
+              tenantId: _activeTenantId,
+              planId: id,
+              billing: billing,
+            )
+            .catchError((e) => toast('Plan sync error: $e', ToastTone.error)),
+      );
+    }
   }
 
   void switchWorkspace(String tenantId) {
@@ -2167,13 +3334,61 @@ class AppStore extends ChangeNotifier {
   BookingVerificationPass? passForBooking(String bookingId) {
     final b = _bookings.where((x) => x.id == bookingId).firstOrNull;
     if (b == null ||
-        b.status != BookingStatus.confirmed ||
+        (b.status != BookingStatus.confirmed &&
+            b.status != BookingStatus.pending) ||
         b.source != BookingSource.app) {
       return null;
     }
     final existing = _passes[bookingId];
     if (existing != null && existing.isActive) return existing;
     return null;
+  }
+
+  /// Ensures an arrival QR & PIN pass is loaded in memory for a pending or
+  /// confirmed booking — fetching from Supabase `get_my_booking_qr` when live,
+  /// and issuing a deterministic fallback pass so Booking Details always shows
+  /// a scannable QR code + 4-digit PIN.
+  Future<BookingVerificationPass?> loadPassForBooking(String bookingId) async {
+    final existing = passForBooking(bookingId);
+    if (existing != null) return existing;
+
+    final b = _bookings.where((x) => x.id == bookingId).firstOrNull;
+    if (b == null ||
+        (b.status != BookingStatus.confirmed &&
+            b.status != BookingStatus.pending) ||
+        b.source != BookingSource.app) {
+      return null;
+    }
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final p = pitchById(b.pitchId);
+
+    if (!_useMockData && _repo != null) {
+      try {
+        final qr = await _repo!.getMyBookingQr(bookingId);
+        final token = qr['qr_token']?.toString() ?? '';
+        final pin = qr['pin']?.toString() ?? '';
+        if (token.isNotEmpty && pin.isNotEmpty) {
+          final pass = BookingVerificationPass(
+            credentialId: (qr['credential_id'] ?? bookingId).toString(),
+            bookingId: bookingId,
+            tenantId: p.tenantId,
+            qrToken: token,
+            pin: pin,
+            expiresAt: DateTime.tryParse(qr['expires_at']?.toString() ?? '')
+                    ?.millisecondsSinceEpoch ??
+                (now + 7 * 86400000),
+          );
+          _passes = {..._passes, bookingId: pass};
+          notifyListeners();
+          return pass;
+        }
+      } catch (_) {}
+    }
+
+    final issued = _issuePassInternal(b, now);
+    notifyListeners();
+    return issued;
   }
 
   List<BookingVerificationPass> activePassesForScanner({bool currentVenueOnly = true}) {
@@ -2229,6 +3444,69 @@ class AppStore extends ChangeNotifier {
     toast('New QR & PIN issued · previous pass revoked');
     notifyListeners();
     return fresh;
+  }
+
+  /// Live-aware QR + PIN check-in: verifies against Supabase `verify_booking_qr_pin`
+  /// RPC when connected, or uses local deterministic verification in mock/test mode.
+  Future<QrPinVerifyOutcome> verifyBookingQrPinLive({
+    required String qrToken,
+    required String pin,
+    required Role actor,
+  }) async {
+    if (_useMockData || _repo == null) {
+      return verifyBookingQrPin(qrToken: qrToken, pin: pin, actor: actor);
+    }
+    final trimmedQr = qrToken.trim();
+    final trimmedPin = pin.trim();
+    if (trimmedQr.isEmpty || trimmedPin.length < 4) {
+      return const QrPinVerifyOutcome(
+        isVerified: false,
+        result: VerificationAttemptResult.verificationFailed,
+        message: 'Enter both the player’s QR token and 4-digit PIN.',
+      );
+    }
+
+    try {
+      final res = await _repo!.verifyBookingQrPin(
+        qrToken: trimmedQr,
+        pin: trimmedPin,
+      );
+      final ok = res['is_verified'] == true ||
+          (res['result']?.toString() == 'success');
+      final bookingId = (res['booking_id'] ?? '').toString();
+      final msg = (res['message'] ??
+              (ok ? 'Arrival verified · checked in!' : 'Invalid QR or PIN.'))
+          .toString();
+
+      if (ok) {
+        await retrySync();
+        final matchedBooking = _bookings
+            .where((x) => x.id == bookingId)
+            .firstOrNull;
+        toast('Arrival verified · player checked in');
+        return QrPinVerifyOutcome(
+          isVerified: true,
+          result: VerificationAttemptResult.success,
+          message: msg,
+          booking: matchedBooking,
+          pitch: matchedBooking != null
+              ? maybePitchById(matchedBooking.pitchId)
+              : null,
+        );
+      }
+
+      return QrPinVerifyOutcome(
+        isVerified: false,
+        result: VerificationAttemptResult.verificationFailed,
+        message: msg,
+      );
+    } catch (e) {
+      return QrPinVerifyOutcome(
+        isVerified: false,
+        result: VerificationAttemptResult.verificationFailed,
+        message: e.toString().replaceFirst('Exception: ', ''),
+      );
+    }
   }
 
   QrPinVerifyOutcome verifyBookingQrPin({
@@ -2393,7 +3671,7 @@ class AppStore extends ChangeNotifier {
     }
     _log(
       actor.name,
-      '${actor == Role.staff ? 'Reda (staff)' : _business.name} verified QR + PIN for ${b.customer.name} · ${p.name}',
+      '${actor == Role.staff ? (_useMockData ? 'Reda (staff)' : '${_profile.name} (staff)') : _business.name} verified QR + PIN for ${b.customer.name} · ${p.name}',
     );
     toast('Verified ${b.customer.name} via QR + PIN');
     notifyListeners();
@@ -2475,6 +3753,19 @@ class AppStore extends ChangeNotifier {
     _log('player', '${b.customer.name} opened no-show dispute ${d.code} · ${p.name}');
     toast('Dispute submitted · excluded from reliability while under review');
     notifyListeners();
+    if (!_useMockData && _repo != null) {
+      final repo = _repo!;
+      unawaited(() async {
+        try {
+          await repo.openAttendanceDispute(
+            bookingId: b.id,
+            reason: cleanReason,
+          );
+        } catch (e) {
+          toast('Dispute sync error: $e', ToastTone.error);
+        }
+      }());
+    }
     return d;
   }
 
@@ -2492,7 +3783,7 @@ class AppStore extends ChangeNotifier {
     final reviewer = actor == Role.admin
         ? 'Platform Admin'
         : actor == Role.staff
-            ? 'Salma (Manager)'
+            ? (_useMockData ? 'Salma (Manager)' : '${_profile.name} (Staff)')
             : _business.name;
     final cleanNote =
         (note != null && note.trim().isNotEmpty) ? note.trim() : null;

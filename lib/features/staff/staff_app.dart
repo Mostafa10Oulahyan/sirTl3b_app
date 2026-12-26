@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
+import '../../core/auth/clerk_auth_service.dart';
 import '../../core/i18n/app_l10n.dart';
 import '../../core/theme/tokens.dart';
 import '../../core/utils/format.dart';
@@ -48,14 +49,30 @@ class StaffApp extends StatelessWidget {
 
 StaffMember _resolveCurrentStaff(AppStore s) {
   final ws = s.activeWorkspace;
+  final myId = s.profile.id;
+  final myMemberId = ws?.memberId ?? '';
+  final myEmail = s.profile.email.trim().toLowerCase();
   final existing = s.staff
-      .where((x) => s.profile.email.isNotEmpty && x.email == s.profile.email)
+      .where(
+        (x) =>
+            (myId.isNotEmpty && x.userId == myId) ||
+            (myMemberId.isNotEmpty && x.id == myMemberId) ||
+            (myEmail.isNotEmpty && x.email.trim().toLowerCase() == myEmail),
+      )
       .firstOrNull;
-  if (existing != null) return existing;
+  if (existing != null) {
+    final liveName = s.profile.name.trim();
+    return existing.copyWith(
+      name: liveName.isNotEmpty ? liveName : existing.name,
+      avatarUrl: s.profile.avatarUrl ?? existing.avatarUrl,
+    );
+  }
   return StaffMember(
     id: ws?.memberId ?? s.profile.id,
+    userId: s.profile.id.isNotEmpty ? s.profile.id : null,
     name: s.profile.name,
     email: s.profile.email,
+    avatarUrl: s.profile.avatarUrl,
     role: ws?.role == 'manager' || ws?.role == 'owner'
         ? StaffRole.manager
         : ws?.role == 'receptionist'
@@ -171,7 +188,11 @@ class _StaffMainState extends State<_StaffMain> {
                 const SizedBox(height: 24),
                 PgButton(
                   variant: PgButtonVariant.secondary,
-                  onPressed: () => s.setFlag(staffAuthed: false),
+                  onPressed: () async {
+                    final clerkAuth = context.read<ClerkAuthService>();
+                    await clerkAuth.signOut();
+                    s.setFlag(staffAuthed: false, playerAuthed: false);
+                  },
                   child: const Text('Sign out'),
                 ),
               ],
@@ -352,7 +373,12 @@ class _TodayTab extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
           child: Row(
             children: [
-              Avatar(name: me.name, size: 42),
+              Avatar(
+                name: me.name,
+                size: 42,
+                imageUrl: me.avatarUrl ?? s.profile.avatarUrl,
+                imageBytes: s.localAvatarBytes,
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
@@ -236,7 +237,23 @@ class VenueBookingDetails extends StatelessWidget {
   Widget build(BuildContext context) {
     final v = useVenue(context);
     final s = v.store;
-    final b = s.bookings.firstWhere((x) => x.id == id);
+    final b = s.bookings.where((x) => x.id == id).firstOrNull;
+    if (b == null) {
+      return Screen(
+        animate: ScreenAnimation.pushIn,
+        children: [
+          TopBar(title: const Text('Booking'), onBack: onBack),
+          const Padding(
+            padding: EdgeInsets.all(20),
+            child: EmptyState(
+              icon: LucideIcons.calendarX,
+              title: 'Booking not found',
+              body: 'This booking is no longer available.',
+            ),
+          ),
+        ],
+      );
+    }
     final p = s.pitchById(b.pitchId);
     final cs = customerStats(v.venueBookings, b.customer.name, s);
     final dispute = s.disputeForBooking(b.id);
@@ -413,9 +430,15 @@ class VenueBookingDetails extends StatelessWidget {
                         PgIconButton(
                           icon: LucideIcons.bell,
                           label: 'Notify player',
-                          onPressed: () => s.toast(
-                            'Sent push notification to ${b.customer.name}',
-                            ToastTone.info,
+                          onPressed: () => unawaited(
+                            s.notifyPlayer(
+                              recipientId: b.customer.id,
+                              recipientName: b.customer.name,
+                              title: 'Reminder from ${p.name}',
+                              body:
+                                  'Your match (${b.code}) is scheduled for ${relDay(b.date)} at ${b.time}.',
+                              bookingId: b.id,
+                            ),
                           ),
                         ),
                       ],
@@ -675,7 +698,25 @@ class _WalkInFormState extends State<WalkInForm> {
   Widget build(BuildContext context) {
     final v = useVenue(context);
     final s = v.store;
-    final pitchId = _pitchId ?? v.livePitches.first.id;
+    final pitchId =
+        _pitchId ?? v.livePitches.firstOrNull?.id ?? v.venuePitches.firstOrNull?.id;
+    if (pitchId == null) {
+      return Screen(
+        animate: ScreenAnimation.pushIn,
+        children: [
+          if (widget.onBack != null)
+            TopBar(title: const Text('Walk-in booking'), onBack: widget.onBack),
+          const Padding(
+            padding: EdgeInsets.all(20),
+            child: EmptyState(
+              icon: LucideIcons.calendarPlus,
+              title: 'No pitches available',
+              body: 'Create a pitch first before registering a walk-in booking.',
+            ),
+          ),
+        ],
+      );
+    }
     final p = s.pitchById(pitchId);
     final durMin = int.parse(_dur);
     final auto =
@@ -1203,10 +1244,18 @@ class _CustomersScreenState extends State<CustomersScreen> {
             full: true,
             variant: PgButtonVariant.secondary,
             icon: LucideIcons.bell,
-            onPressed: () => s.toast(
-              'Sent push notification to ${sel.name}',
-              ToastTone.info,
-            ),
+            onPressed: () {
+              final latest = sel.history.firstOrNull;
+              unawaited(
+                s.notifyPlayer(
+                  recipientId: latest?.customer.id ?? '',
+                  recipientName: sel.name,
+                  title: 'Message from ${s.business.name}',
+                  body: 'We look forward to seeing you on the pitch soon!',
+                  bookingId: latest?.id,
+                ),
+              );
+            },
             child: const Text('Send booking reminder'),
           ),
           const SizedBox(height: 16),

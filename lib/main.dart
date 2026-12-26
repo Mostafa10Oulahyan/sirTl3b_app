@@ -91,6 +91,7 @@ class _PlaygroundRootState extends State<PlaygroundRoot> {
     }
 
     _wireServices();
+    unawaited(_store.restoreLocalPreferences());
     _clerkAuth.addListener(_onClerkAuthChanged);
     _restorePersistedSession();
   }
@@ -144,7 +145,9 @@ class _PlaygroundRootState extends State<PlaygroundRoot> {
       try {
         final synced = await _profileRepo.syncAuthenticatedClerkUser(
           user,
-          locale: Env.defaultLocale,
+          // Pass null so existing user language in `public.profiles.locale`
+          // is never overwritten back to the default locale on page reload.
+          locale: null,
         );
         _store.setProfile(
           _store.profile.copyWith(
@@ -186,6 +189,39 @@ class _PlaygroundRootState extends State<PlaygroundRoot> {
       try {
         await _fcmService.unbindOnSignOut(user);
       } catch (_) {}
+    };
+
+    _store.onSyncProfileToClerk = (displayName, username) async {
+      await _clerkAuth.updateProfile(
+        displayName: displayName,
+        username: username,
+      );
+    };
+
+    _store.onSyncAvatarToClerk = (bytes, extension) async {
+      await _clerkAuth.updateAvatar(bytes: bytes, extension: extension);
+    };
+
+    _store.onVerifyClerkSessionAlive = () => _clerkAuth.verifySessionAlive();
+
+    _store.onAccountRemovedExternally = ({required bool fromSupabase}) async {
+      if (fromSupabase) {
+        // Profile was removed in Supabase -> also delete the user in Clerk & sign out.
+        await _clerkAuth.deleteAccount();
+        _store.clearSessionData();
+        _store.toast(
+          'Profile deleted in Supabase · removed from Clerk & signed out',
+          ToastTone.info,
+        );
+      } else {
+        // User was deleted in Clerk Dashboard -> sign out & clear session.
+        await _clerkAuth.signOut();
+        _store.clearSessionData();
+        _store.toast(
+          'Account deleted in Clerk · signed out',
+          ToastTone.info,
+        );
+      }
     };
   }
 

@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../core/auth/clerk_auth_service.dart';
 import '../../core/i18n/app_l10n.dart';
 import '../../core/location/location_service.dart';
@@ -381,12 +383,18 @@ class ProfileTab extends StatelessWidget {
               children: [
                 _statCol(
                   '${s.isProductionMode ? st.mine.length : st.mine.length + 20}',
-                  'Bookings',
+                  AppL10n.of(context)('profile.bookings'),
                 ),
                 Container(width: 1, height: 34, color: AppColors.line),
-                _statCol('${st.games}', 'Games played'),
+                _statCol(
+                  '${st.games}',
+                  AppL10n.of(context)('profile.games_played'),
+                ),
                 Container(width: 1, height: 34, color: AppColors.line),
-                _statCol('${st.myReviews}', 'Reviews'),
+                _statCol(
+                  '${st.myReviews}',
+                  AppL10n.of(context)('profile.reviews'),
+                ),
               ],
             ),
           ),
@@ -477,18 +485,21 @@ class ProfileTab extends StatelessWidget {
           title: 'Achievements',
           action: '${st.unlocked}/${st.achievements.length}',
           onAction: () => ctx.nav.push('achievements'),
-          child: SizedBox(
-            height: 112,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              itemCount: st.achievements.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 10),
-              itemBuilder: (_, i) => _AchievementBadge(
-                a: st.achievements[i],
-                small: true,
-                onTap: () => ctx.nav.push('achievements'),
-              ),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (int i = 0; i < st.achievements.length; i++) ...[
+                  _AchievementBadge(
+                    a: st.achievements[i],
+                    small: true,
+                    onTap: () => ctx.nav.push('achievements'),
+                  ),
+                  if (i < st.achievements.length - 1) const SizedBox(width: 10),
+                ],
+              ],
             ),
           ),
         ),
@@ -528,7 +539,7 @@ class ProfileTab extends StatelessWidget {
                   ListRow(
                     icon: LucideIcons.circleHelp,
                     title: AppL10n.of(context)('profile.help'),
-                    onTap: () => s.toast('Support chat opened', ToastTone.info),
+                    onTap: () => _openHelpSupportSheet(context, s),
                   ),
                   ListRow(
                     icon: LucideIcons.logOut,
@@ -1218,6 +1229,7 @@ class EditProfileScreen extends StatefulWidget {
 
 class _EditProfileScreenState extends State<EditProfileScreen> {
   late PlayerProfile _d;
+  bool _saving = false;
   bool _uploadingPhoto = false;
   bool _detectingLocation = false;
   final ImagePicker _picker = ImagePicker();
@@ -1297,12 +1309,28 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         child: PgButton(
           full: true,
           size: PgButtonSize.lg,
-          onPressed: () {
-            unawaited(s.savePlayerProfile(_d.copyWith(city: selectedCity)));
-            s.toast('Profile updated');
-            widget.ctx.nav.pop();
-          },
-          child: const Text('Save changes'),
+          loading: _saving,
+          onPressed: _saving
+              ? null
+              : () async {
+                  setState(() => _saving = true);
+                  try {
+                    final clerkSynced = await s
+                        .savePlayerProfile(_d.copyWith(city: selectedCity));
+                    if (!mounted) return;
+                    if (clerkSynced || s.useMockData) {
+                      s.toast(
+                        s.useMockData
+                            ? 'Profile updated'
+                            : 'Profile saved & synced to Clerk',
+                      );
+                    }
+                    widget.ctx.nav.pop();
+                  } finally {
+                    if (mounted) setState(() => _saving = false);
+                  }
+                },
+          child: Text(_saving ? 'Saving…' : 'Save changes'),
         ),
       ),
       children: [
@@ -1488,8 +1516,7 @@ class PlayerSettingsScreen extends StatelessWidget {
                     icon: LucideIcons.keyRound,
                     title: l10n('settings.change_password'),
                     isLast: true,
-                    onTap: () =>
-                        s.toast('Password reset link sent', ToastTone.info),
+                    onTap: () => _openChangePasswordSheet(context, s),
                   ),
                 ],
               ),
@@ -1560,8 +1587,25 @@ class PlayerSettingsScreen extends StatelessWidget {
                     isLast: true,
                     right: Toggle(
                       on: st.location,
-                      onChanged: (v) =>
-                          s.setSettings(st.copyWith(location: v)),
+                      onChanged: (v) async {
+                        s.setSettings(st.copyWith(location: v));
+                        if (v) {
+                          final detected =
+                              await LocationService.detectCurrentLocation();
+                          if (detected != null && detected.error == null) {
+                            await s.setUserLocation(
+                              lat: detected.lat,
+                              lng: detected.lng,
+                              city: detected.city,
+                            );
+                            s.toast(
+                              detected.hasCity
+                                  ? 'Location updated: ${detected.city}'
+                                  : 'Precise GPS location enabled',
+                            );
+                          }
+                        }
+                      },
                     ),
                   ),
                 ],
@@ -1573,15 +1617,23 @@ class PlayerSettingsScreen extends StatelessWidget {
                   ListRow(
                     icon: LucideIcons.download,
                     title: l10n('settings.download_data'),
-                    onTap: () => s.toast(
-                      'We’ll email your data export',
-                      ToastTone.info,
-                    ),
+                    onTap: () => _openDataExportSheet(context, s),
                   ),
                   ListRow(
                     icon: LucideIcons.logOut,
                     title: l10n('profile.sign_out'),
-                    onTap: () => s.setFlag(playerAuthed: false),
+                    onTap: () => showPgDialog(
+                      context: context,
+                      title: 'Sign out?',
+                      body:
+                          'You can sign back in anytime with Clerk (email/password or Google).',
+                      confirmLabel: l10n('profile.sign_out'),
+                      tone: PgButtonVariant.danger,
+                      onConfirm: () async {
+                        await context.read<ClerkAuthService>().signOut();
+                        s.setFlag(playerAuthed: false);
+                      },
+                    ),
                   ),
                   ListRow(
                     icon: LucideIcons.trash2,
@@ -1592,13 +1644,19 @@ class PlayerSettingsScreen extends StatelessWidget {
                       context: context,
                       title: 'Delete your account?',
                       body:
-                          'This permanently removes your bookings history, reviews and achievements. This can’t be undone.',
+                          'This permanently deletes your account from both Clerk and Supabase and signs you out across devices. This can’t be undone.',
                       confirmLabel: 'Delete',
                       tone: PgButtonVariant.danger,
-                      onConfirm: () => s.toast(
-                        'Account deletion requested',
-                        ToastTone.info,
-                      ),
+                      onConfirm: () async {
+                        final clerk = context.read<ClerkAuthService>();
+                        await s.deleteOwnAccount();
+                        await clerk.deleteAccount();
+                        s.clearSessionData();
+                        s.toast(
+                          'Account deleted from Clerk & Supabase',
+                          ToastTone.info,
+                        );
+                      },
                     ),
                   ),
                 ],
@@ -1625,56 +1683,62 @@ class PlayerSettingsScreen extends StatelessWidget {
           for (final item in langs)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
-              child: GestureDetector(
-                onTap: () {
-                  Navigator.of(sheetCtx).pop();
-                  unawaited(s.setLocale(item.$1));
-                },
-                child: Container(
-                  height: 64,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  decoration: BoxDecoration(
-                    color: s.localeCode == item.$1
-                        ? AppColors.lime.withValues(alpha: 0.06)
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: s.localeCode == item.$1
-                          ? AppColors.lime
-                          : AppColors.line,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            item.$2,
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.fg,
-                            ),
-                          ),
-                          Text(
-                            item.$3,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: AppColors.muted,
-                            ),
-                          ),
-                        ],
+              child: Material(
+                color: s.localeCode == item.$1
+                    ? AppColors.lime.withValues(alpha: 0.08)
+                    : AppColors.ink,
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    unawaited(s.setLocale(item.$1));
+                  },
+                  child: Container(
+                    height: 64,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: s.localeCode == item.$1
+                            ? AppColors.lime
+                            : AppColors.line,
                       ),
-                      if (s.localeCode == item.$1)
-                        const Icon(
-                          LucideIcons.circleCheck,
-                          size: 20,
-                          color: AppColors.lime,
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                item.$2,
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.fg,
+                                ),
+                              ),
+                              Text(
+                                item.$3,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.muted,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                    ],
+                        if (s.localeCode == item.$1)
+                          const Icon(
+                            LucideIcons.circleCheck,
+                            size: 20,
+                            color: AppColors.lime,
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1683,6 +1747,255 @@ class PlayerSettingsScreen extends StatelessWidget {
       ),
     );
   }
+
+  void _openChangePasswordSheet(BuildContext context, AppStore s) {
+    final clerk = context.read<ClerkAuthService>();
+    final email = s.profile.email.trim();
+    var step = 0; // 0 = send code, 1 = confirm code + new password
+    var code = '';
+    var newPass = '';
+    var busy = false;
+    String? error;
+
+    showPgSheet(
+      context: context,
+      title: AppL10n.of(context)('settings.change_password'),
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (_, setSt) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              step == 0
+                  ? 'We will send a 6-digit verification code via Clerk to $email so you can set a new password.'
+                  : 'Enter the verification code sent to $email and choose your new password (8+ characters).',
+              style: const TextStyle(fontSize: 13, color: AppColors.muted),
+            ),
+            const SizedBox(height: 14),
+            if (step == 0) ...[
+              Field(
+                label: 'Account email',
+                icon: LucideIcons.mail,
+                value: email,
+                readOnly: true,
+              ),
+              if (error != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  error!,
+                  style: const TextStyle(fontSize: 12, color: AppColors.bad),
+                ),
+              ],
+              const SizedBox(height: 16),
+              PgButton(
+                full: true,
+                loading: busy,
+                icon: LucideIcons.send,
+                onPressed: busy || email.isEmpty
+                    ? null
+                    : () async {
+                        setSt(() {
+                          busy = true;
+                          error = null;
+                        });
+                        try {
+                          await clerk.requestPasswordReset(email: email);
+                          setSt(() {
+                            busy = false;
+                            step = 1;
+                          });
+                          s.toast('Reset code emailed to $email');
+                        } catch (e) {
+                          setSt(() {
+                            busy = false;
+                            error =
+                                e.toString().replaceFirst('Exception: ', '');
+                          });
+                        }
+                      },
+                child: const Text('Send verification code'),
+              ),
+            ] else ...[
+              Field(
+                label: 'Verification code',
+                icon: LucideIcons.shieldCheck,
+                placeholder: '6-digit code from email',
+                keyboardType: TextInputType.number,
+                value: code,
+                onChanged: (v) => setSt(() => code = v),
+              ),
+              const SizedBox(height: 12),
+              Field(
+                label: 'New password',
+                icon: LucideIcons.lock,
+                placeholder: 'At least 8 characters',
+                obscureText: true,
+                value: newPass,
+                onChanged: (v) => setSt(() => newPass = v),
+              ),
+              if (error != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  error!,
+                  style: const TextStyle(fontSize: 12, color: AppColors.bad),
+                ),
+              ],
+              const SizedBox(height: 16),
+              PgButton(
+                full: true,
+                loading: busy,
+                icon: LucideIcons.keyRound,
+                onPressed: busy || code.trim().length < 4 || newPass.length < 8
+                    ? null
+                    : () async {
+                        setSt(() {
+                          busy = true;
+                          error = null;
+                        });
+                        try {
+                          await clerk.confirmPasswordReset(
+                            code: code.trim(),
+                            newPassword: newPass,
+                            email: email,
+                          );
+                          if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+                          s.toast('Password updated successfully');
+                        } catch (e) {
+                          setSt(() {
+                            busy = false;
+                            error =
+                                e.toString().replaceFirst('Exception: ', '');
+                          });
+                        }
+                      },
+                child: const Text('Update password'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openDataExportSheet(BuildContext context, AppStore s) {
+    final json = s.exportMyDataJson();
+    Clipboard.setData(ClipboardData(text: json));
+    s.toast('Account data JSON copied to clipboard');
+    showPgSheet(
+      context: context,
+      title: AppL10n.of(context)('settings.download_data'),
+      builder: (sheetCtx) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Your SIR TL3B profile, preferences, bookings, and reviews have been exported as JSON and copied to your clipboard.',
+            style: TextStyle(fontSize: 13, color: AppColors.muted),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            constraints: const BoxConstraints(maxHeight: 240),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppColors.ink,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.line),
+            ),
+            child: SingleChildScrollView(
+              child: SelectableText(
+                json,
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 11.5,
+                  color: AppColors.fg,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          PgButton(
+            full: true,
+            icon: LucideIcons.copy,
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: json));
+              s.toast('JSON copied to clipboard');
+            },
+            child: const Text('Copy JSON export'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+void _openHelpSupportSheet(BuildContext context, AppStore s) {
+  const supportEmail = 'support@sirtl3b.ma';
+  showPgSheet(
+    context: context,
+    title: AppL10n.of(context)('profile.help'),
+    builder: (sheetCtx) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const PgCard(
+          padding: EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Quick Help',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.fg,
+                ),
+              ),
+              SizedBox(height: 8),
+              Text(
+                '• Arrival check-in: Show your Booking QR + 4-digit PIN at reception.\n'
+                '• Voice calls: Available with the venue owner as soon as your booking is confirmed.\n'
+                '• No-show disputes: Can be submitted within 7 days from Booking details.',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.5,
+                  color: AppColors.muted,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        PgButton(
+          full: true,
+          icon: LucideIcons.mail,
+          onPressed: () async {
+            final uri = Uri(
+              scheme: 'mailto',
+              path: supportEmail,
+              queryParameters: {
+                'subject': 'SIR TL3B Support (${s.profile.email})',
+              },
+            );
+            try {
+              await launchUrl(uri, mode: LaunchMode.externalApplication);
+            } catch (_) {
+              await Clipboard.setData(const ClipboardData(text: supportEmail));
+              s.toast('Support email copied: $supportEmail', ToastTone.info);
+            }
+          },
+          child: const Text('Email support ($supportEmail)'),
+        ),
+        const SizedBox(height: 8),
+        PgButton(
+          full: true,
+          variant: PgButtonVariant.secondary,
+          icon: LucideIcons.copy,
+          onPressed: () {
+            Clipboard.setData(const ClipboardData(text: supportEmail));
+            s.toast('Copied $supportEmail');
+          },
+          child: const Text('Copy support email'),
+        ),
+      ],
+    ),
+  );
 }
 
 class SettingsGroup extends StatelessWidget {

@@ -474,8 +474,8 @@ class _OverviewPageState extends State<OverviewPage> {
                             children: [
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(8),
-                                child: Image.asset(
-                                  p.images.first,
+                                child: PitchPhoto(
+                                  source: p.images.firstOrNull,
                                   width: 44,
                                   height: 44,
                                   fit: BoxFit.cover,
@@ -1036,8 +1036,8 @@ class _TenantDetailPageState extends State<TenantDetailPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Image.asset(
-                              p.images.first,
+                            PitchPhoto(
+                              source: p.images.firstOrNull,
                               height: 144,
                               fit: BoxFit.cover,
                             ),
@@ -1625,8 +1625,8 @@ class _ModerationPageState extends State<ModerationPage> {
                                   children: [
                                     ClipRRect(
                                       borderRadius: BorderRadius.circular(8),
-                                      child: Image.asset(
-                                        queue[i].images.first,
+                                      child: PitchPhoto(
+                                        source: queue[i].images.firstOrNull,
                                         width: 48,
                                         height: 48,
                                         fit: BoxFit.cover,
@@ -1677,25 +1677,38 @@ class _ModerationPageState extends State<ModerationPage> {
                               height: 176,
                               child: Row(
                                 children: [
-                                  for (int i = 0;
-                                      i < p.images.take(3).length;
-                                      i++) ...[
+                                  if (p.images.isEmpty)
                                     Expanded(
-                                      flex: i == 0 && p.images.length > 1
-                                          ? 2
-                                          : 1,
                                       child: ClipRRect(
                                         borderRadius: BorderRadius.circular(12),
-                                        child: Image.asset(
-                                          p.images[i],
+                                        child: const PitchPhoto(
+                                          source: null,
                                           height: 176,
                                           fit: BoxFit.cover,
                                         ),
                                       ),
-                                    ),
-                                    if (i < p.images.take(3).length - 1)
-                                      const SizedBox(width: 4),
-                                  ],
+                                    )
+                                  else
+                                    for (int i = 0;
+                                        i < p.images.take(3).length;
+                                        i++) ...[
+                                      Expanded(
+                                        flex: i == 0 && p.images.length > 1
+                                            ? 2
+                                            : 1,
+                                        child: ClipRRect(
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          child: PitchPhoto(
+                                            source: p.images[i],
+                                            height: 176,
+                                            fit: BoxFit.cover,
+                                          ),
+                                        ),
+                                      ),
+                                      if (i < p.images.take(3).length - 1)
+                                        const SizedBox(width: 4),
+                                    ],
                                 ],
                               ),
                             ),

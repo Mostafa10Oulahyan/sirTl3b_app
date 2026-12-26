@@ -23,7 +23,6 @@ class PlaygroundApp extends StatelessWidget {
       title: Env.appName,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.dark(),
-      locale: Locale(localeCode),
       builder: (context, child) => Directionality(
         textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
         child: child ?? const SizedBox.shrink(),
@@ -47,6 +46,7 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   String? _promptedInviteToken;
+  String? _promptedIncomingCallId;
 
   @override
   void initState() {
@@ -77,6 +77,21 @@ class _AppShellState extends State<AppShell> {
         if (!mounted) return;
         showInvitationAcceptanceSheet(context, initialToken: pendingToken);
       });
+    }
+
+    // Auto-open incoming WebRTC voice call sheet as soon as a call rings.
+    final activeCall = s.activeCall;
+    if (activeCall != null &&
+        activeCall.isIncoming &&
+        activeCall.status == BookingCallStatus.ringing &&
+        _promptedIncomingCallId != activeCall.id) {
+      _promptedIncomingCallId = activeCall.id;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        showVoiceCallSheet(context);
+      });
+    } else if (activeCall == null && _promptedIncomingCallId != null) {
+      _promptedIncomingCallId = null;
     }
 
     // Enforce server-verified role authorization on every build.

@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:app_links/app_links.dart';
 import 'package:clerk_auth/clerk_auth.dart' as clerk;
 import 'package:flutter/foundation.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../env/env.dart';
@@ -189,6 +188,26 @@ abstract class ClerkAuthBackend {
 
   Future<String?> getSessionToken();
 
+  Future<void> updateUserProfile({
+    String? displayName,
+    String? username,
+  }) async {}
+
+  Future<void> updateUserAvatar({
+    required Uint8List bytes,
+    String mimeType = 'image/jpeg',
+  }) async {}
+
+  /// Checks with Clerk whether the current session/user still exists.
+  /// Returns `false` if the user was deleted or revoked in Clerk Dashboard.
+  Future<bool> verifySessionAlive() async => currentUser != null;
+
+  /// Permanently deletes the signed-in user in Clerk (or signs out cleanly
+  /// when deletion was already executed server-side).
+  Future<void> deleteAccount() async {
+    await signOut();
+  }
+
   Future<void> signOut();
 }
 
@@ -236,6 +255,18 @@ class SharedPrefsClerkPersistor implements clerk.Persistor {
     _cache.remove(key);
     await _prefs?.remove('$_prefix$key');
   }
+
+  /// Removes every persisted Clerk SDK token/client key immediately.
+  Future<void> clearAll() async {
+    _cache.clear();
+    final prefs = _prefs ?? await SharedPreferences.getInstance();
+    _prefs = prefs;
+    final keysToRemove =
+        prefs.getKeys().where((k) => k.startsWith(_prefix)).toList();
+    for (final k in keysToRemove) {
+      await prefs.remove(k);
+    }
+  }
 }
 
 /// Live Clerk SDK backend wrapping `package:clerk_auth/clerk_auth.dart`.
@@ -259,7 +290,9 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
     required String publishableKey,
     required clerk.Persistor persistor,
     required clerk.HttpService httpService,
-  }) : _auth = clerk.Auth(
+  })  : _persistor = persistor,
+        _httpService = httpService,
+        _auth = clerk.Auth(
           config: clerk.AuthConfig(
             publishableKey: publishableKey,
             persistor: persistor,
@@ -274,14 +307,13 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
     if (Env.appEnv == 'test') {
       return InMemoryClerkPersistor();
     }
-    if (kIsWeb) {
-      return SharedPrefsClerkPersistor();
-    }
-    return clerk.DefaultPersistor(
-      getCacheDirectory: getApplicationDocumentsDirectory,
-    );
+    // Use immediate SharedPreferences persistence on iOS, Android, Web, and
+    // Desktop (avoids `DefaultPersistor`'s 600ms debounced file write race).
+    return SharedPrefsClerkPersistor();
   }
 
+  final clerk.Persistor _persistor;
+  final clerk.HttpService _httpService;
   final clerk.Auth _auth;
   ClerkAuthUser? _cachedUser;
 
@@ -419,6 +451,49 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
     );
   }
 
+  bool _isSessionExistsError(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('already signed in') ||
+        msg.contains('session_exists') ||
+        msg.contains('single session');
+  }
+
+  Future<void> _clearLocalPersistedClerkData() async {
+    final p = _persistor;
+    if (p is SharedPrefsClerkPersistor) {
+      try {
+        await p.clearAll();
+      } catch (_) {}
+    } else if (p is InMemoryClerkPersistor) {
+      p.terminate();
+    }
+    final h = _httpService;
+    if (h is ClerkPlatformHttpService) {
+      try {
+        await h.clearWebTokens();
+      } catch (_) {}
+    }
+    if (Env.appEnv != 'test') {
+      await clearNativeClerkCacheFiles();
+    }
+  }
+
+  Uri _withGoogleAccountChooser(Uri uri) {
+    if (uri.host.toLowerCase().contains('google.com')) {
+      final qp = Map<String, String>.from(uri.queryParameters);
+      qp['prompt'] = 'select_account';
+      return uri.replace(queryParameters: qp);
+    }
+    return uri;
+  }
+
+  Future<void> _clearStaleSessionBeforeAuth() async {
+    final sessions = _auth.client.sessions;
+    if (_auth.user != null || _auth.session != null || sessions.isNotEmpty) {
+      await signOut();
+    }
+  }
+
   @override
   Future<ClerkAuthUser> registerWithEmailPassword({
     required String email,
@@ -433,6 +508,7 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
     final lastName = parts.length > 1 ? parts.sublist(1).join(' ') : null;
 
     try {
+      await _clearStaleSessionBeforeAuth();
       // Clear any stale in-progress sign-in/sign-up attempt before starting fresh.
       if (_auth.isSigningIn ||
           (_auth.isSigningUp && _auth.signUp?.emailAddress != cleanEmail)) {
@@ -445,15 +521,37 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
       final allowLast = _auth.env.isEmpty || _auth.env.config.allowsLastName;
       final allowUser = _auth.env.isNotEmpty && _auth.env.config.allowsUsername;
 
-      await _auth.attemptSignUp(
-        strategy: clerk.Strategy.password,
-        emailAddress: cleanEmail,
-        password: password,
-        passwordConfirmation: password,
-        firstName: allowFirst ? firstName : null,
-        lastName: allowLast ? lastName : null,
-        username: allowUser ? username?.trim() : null,
-      );
+      try {
+        await _auth.attemptSignUp(
+          strategy: clerk.Strategy.password,
+          emailAddress: cleanEmail,
+          password: password,
+          passwordConfirmation: password,
+          firstName: allowFirst ? firstName : null,
+          lastName: allowLast ? lastName : null,
+          username: allowUser ? username?.trim() : null,
+        );
+      } catch (e) {
+        if (_isSessionExistsError(e)) {
+          try {
+            await _auth.signOut();
+          } catch (_) {}
+          try {
+            await _auth.resetClient();
+          } catch (_) {}
+          await _auth.attemptSignUp(
+            strategy: clerk.Strategy.password,
+            emailAddress: cleanEmail,
+            password: password,
+            passwordConfirmation: password,
+            firstName: allowFirst ? firstName : null,
+            lastName: allowLast ? lastName : null,
+            username: allowUser ? username?.trim() : null,
+          );
+        } else {
+          rethrow;
+        }
+      }
       _syncCachedUser();
       if (_cachedUser != null) return _cachedUser!;
 
@@ -486,6 +584,7 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
   }) async {
     final cleanEmail = email.trim().toLowerCase();
     try {
+      await _clearStaleSessionBeforeAuth();
       if (_auth.isSigningUp ||
           (_auth.isSigningIn && _auth.signIn?.identifier != cleanEmail)) {
         try {
@@ -493,11 +592,29 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
         } catch (_) {}
       }
 
-      await _auth.attemptSignIn(
-        strategy: clerk.Strategy.password,
-        identifier: cleanEmail,
-        password: password,
-      );
+      try {
+        await _auth.attemptSignIn(
+          strategy: clerk.Strategy.password,
+          identifier: cleanEmail,
+          password: password,
+        );
+      } catch (e) {
+        if (_isSessionExistsError(e)) {
+          try {
+            await _auth.signOut();
+          } catch (_) {}
+          try {
+            await _auth.resetClient();
+          } catch (_) {}
+          await _auth.attemptSignIn(
+            strategy: clerk.Strategy.password,
+            identifier: cleanEmail,
+            password: password,
+          );
+        } else {
+          rethrow;
+        }
+      }
       _syncCachedUser();
       if (_cachedUser != null) return _cachedUser!;
 
@@ -619,6 +736,13 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
     String? mockDisplayName,
   }) async {
     try {
+      await _clearStaleSessionBeforeAuth();
+      if (_auth.isSigningIn || _auth.isSigningUp) {
+        try {
+          await _auth.resetClient();
+        } catch (_) {}
+      }
+
       if (idToken != null && idToken.isNotEmpty) {
         await _auth.idTokenSignIn(
           provider: clerk.IdTokenProvider.google,
@@ -657,11 +781,13 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
         );
       }
 
+      final launchUri = _withGoogleAccountChooser(Uri.parse(authUrl));
+
       if (kIsWeb) {
         // On Web, navigate the current tab to Clerk's Google OAuth URL; Clerk
         // redirects back to `Uri.base.origin` where `initialize()` completes sign-in.
         final launched = await launchUrl(
-          Uri.parse(authUrl),
+          launchUri,
           webOnlyWindowName: '_self',
         );
         if (!launched) {
@@ -693,7 +819,7 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
 
       try {
         final launched = await launchUrl(
-          Uri.parse(authUrl),
+          launchUri,
           mode: LaunchMode.externalApplication,
         );
         if (!launched) {
@@ -805,12 +931,74 @@ class LiveClerkSdkBackend implements ClerkAuthBackend {
   }
 
   @override
+  Future<void> updateUserProfile({
+    String? displayName,
+    String? username,
+  }) async {
+    final parts = (displayName ?? '').trim().split(RegExp(r'\s+'));
+    final firstName =
+        parts.isNotEmpty && parts.first.isNotEmpty ? parts.first : null;
+    final lastName = parts.length > 1 ? parts.sublist(1).join(' ') : '';
+    try {
+      await _auth.updateUser(
+        firstName: firstName,
+        lastName: lastName,
+        username: username?.trim().isNotEmpty == true ? username!.trim() : null,
+      );
+      _syncCachedUser();
+    } catch (e) {
+      _mapClerkError(e);
+    }
+  }
+
+  @override
+  Future<void> updateUserAvatar({
+    required Uint8List bytes,
+    String mimeType = 'image/jpeg',
+  }) async {
+    try {
+      await uploadNativeClerkAvatarFile(_auth, bytes, mimeType);
+      _syncCachedUser();
+    } catch (e) {
+      _mapClerkError(e);
+    }
+  }
+
+  @override
+  Future<bool> verifySessionAlive() async {
+    if (_auth.user == null || _auth.session == null) return false;
+    try {
+      final tok = await getSessionToken();
+      return tok != null && tok.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> deleteAccount() async {
+    // Native iOS/Android account deletion is executed server-side via the
+    // `clerk-sync-profile` Edge Function (`DELETE /v1/users/{id}`); sign out locally.
+    await signOut();
+  }
+
+  @override
   Future<void> signOut() async {
+    _cachedUser = null;
+    // Revoke each active session BEFORE `_auth.signOut()` clears `_tokenCache`
+    // (`package:clerk_auth`'s `Api._delete('/client')` clears the auth header
+    // before sending DELETE /v1/client, leaving server sessions intact).
+    final sessions = List<clerk.Session>.from(_auth.client.sessions);
+    for (final s in sessions) {
+      try {
+        await _auth.signOutOf(s);
+      } catch (_) {}
+    }
     try {
       await _auth.signOut();
-    } finally {
-      _cachedUser = null;
-    }
+    } catch (_) {}
+    await _clearLocalPersistedClerkData();
+    _cachedUser = null;
   }
 }
 
@@ -1274,6 +1462,41 @@ class MockClerkAuthBackend implements ClerkAuthBackend {
   }
 
   @override
+  Future<void> updateUserProfile({
+    String? displayName,
+    String? username,
+  }) async {
+    final activeId = _activeClerkUserId;
+    if (activeId == null) return;
+    final acc = _accountsById[activeId];
+    if (acc == null) return;
+    if (displayName != null && displayName.trim().isNotEmpty) {
+      acc.displayName = displayName.trim();
+    }
+    if (username != null && username.trim().isNotEmpty) {
+      acc.username = username.trim();
+    }
+  }
+
+  @override
+  Future<void> updateUserAvatar({
+    required Uint8List bytes,
+    String mimeType = 'image/jpeg',
+  }) async {}
+
+  @override
+  Future<bool> verifySessionAlive() async => currentUser != null;
+
+  @override
+  Future<void> deleteAccount() async {
+    final activeId = _activeClerkUserId;
+    if (activeId != null) {
+      _accountsById.remove(activeId);
+    }
+    await signOut();
+  }
+
+  @override
   Future<void> signOut() async {
     _activeClerkUserId = null;
     _sessionExpiresAt = null;
@@ -1306,14 +1529,28 @@ class ClerkAuthService extends ChangeNotifier {
   bool _initialized = false;
   bool get isInitialized => _initialized;
 
+  bool _signingOut = false;
+  bool get isSigningOut => _signingOut;
+  Future<void>? _pendingSignOut;
+
   bool get isLiveClerkConfigured => _backend is! MockClerkAuthBackend;
   bool get returnedFromOAuthRedirect => _backend.returnedFromOAuthRedirect;
   String? consumeInitialAuthError() => _backend.consumeInitialAuthError();
 
-  ClerkAuthUser? get user => _backend.currentUser;
+  ClerkAuthUser? get user => _signingOut ? null : _backend.currentUser;
   bool get isSignedIn => user != null;
 
+  Future<void> waitForPendingSignOut() async {
+    final pending = _pendingSignOut;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+  }
+
   void _handleBackendStatePush() {
+    if (_signingOut) return;
     final u = _backend.currentUser;
     if (u != null) {
       unawaited(onAuthenticatedSync?.call(u));
@@ -1349,6 +1586,7 @@ class ClerkAuthService extends ChangeNotifier {
     String? displayName,
     String? username,
   }) async {
+    await waitForPendingSignOut();
     final u = await _backend.registerWithEmailPassword(
       email: email,
       password: password,
@@ -1364,6 +1602,7 @@ class ClerkAuthService extends ChangeNotifier {
     required String email,
     required String password,
   }) async {
+    await waitForPendingSignOut();
     final u = await _backend.signInWithEmailPassword(
       email: email,
       password: password,
@@ -1413,6 +1652,7 @@ class ClerkAuthService extends ChangeNotifier {
     String? mockEmail,
     String? mockDisplayName,
   }) async {
+    await waitForPendingSignOut();
     final u = await _backend.signInWithGoogle(
       idToken: idToken,
       mockEmail: mockEmail,
@@ -1451,10 +1691,89 @@ class ClerkAuthService extends ChangeNotifier {
     return u;
   }
 
-  Future<void> signOut() async {
-    final current = user;
-    await onBeforeSignOut?.call(current);
-    await _backend.signOut();
+  /// Pushes display name / username edits to the active Clerk user record.
+  Future<void> updateProfile({
+    String? displayName,
+    String? username,
+  }) async {
+    await _backend.updateUserProfile(
+      displayName: displayName,
+      username: username,
+    );
     notifyListeners();
+  }
+
+  /// Pushes a new avatar image to the active Clerk user record.
+  Future<void> updateAvatar({
+    required Uint8List bytes,
+    String extension = 'jpg',
+  }) async {
+    final ext = extension.toLowerCase();
+    final mimeType = switch (ext) {
+      'png' => 'image/png',
+      'webp' => 'image/webp',
+      _ => 'image/jpeg',
+    };
+    await _backend.updateUserAvatar(bytes: bytes, mimeType: mimeType);
+    notifyListeners();
+  }
+
+  /// Checks with Clerk whether the signed-in user still exists (returns false
+  /// if removed from Clerk Dashboard).
+  Future<bool> verifySessionAlive() async {
+    final alive = await _backend.verifySessionAlive();
+    if (!alive) {
+      notifyListeners();
+    }
+    return alive;
+  }
+
+  /// Permanently deletes the user's account in Clerk and clears local session.
+  Future<void> deleteAccount() async {
+    final current = _backend.currentUser;
+    _signingOut = true;
+    notifyListeners();
+    final op = () async {
+      try {
+        await onBeforeSignOut
+            ?.call(current)
+            .timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      await _backend.deleteAccount();
+    }();
+    _pendingSignOut = op;
+    try {
+      await op;
+    } finally {
+      if (identical(_pendingSignOut, op)) {
+        _pendingSignOut = null;
+      }
+      _signingOut = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> signOut() async {
+    final current = _backend.currentUser;
+    _signingOut = true;
+    notifyListeners();
+    final op = () async {
+      try {
+        await onBeforeSignOut
+            ?.call(current)
+            .timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      await _backend.signOut();
+    }();
+    _pendingSignOut = op;
+    try {
+      await op;
+    } finally {
+      if (identical(_pendingSignOut, op)) {
+        _pendingSignOut = null;
+      }
+      _signingOut = false;
+      notifyListeners();
+    }
   }
 }

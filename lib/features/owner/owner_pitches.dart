@@ -1047,7 +1047,7 @@ class _PitchFormScreenState extends State<PitchFormScreen> {
                               (v) => setState(() => _d = _d.copyWith(price: v)),
                             ),
                             _priceRow(
-                              'Peak (evenings)',
+                              'Peak hours',
                               _d.peakPrice,
                               (v) => setState(
                                   () => _d = _d.copyWith(peakPrice: v)),
@@ -1067,33 +1067,106 @@ class _PitchFormScreenState extends State<PitchFormScreen> {
                   const SizedBox(height: 28),
                   FormBlock(
                     title: 'Opening hours',
+                    hint: 'Enable 24 hours or choose custom open and close times.',
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: PgSelect(
-                              label: 'Opens',
-                              value: _d.open,
-                              onChanged: (v) =>
-                                  setState(() => _d = _d.copyWith(open: v)),
-                              options: hourOptions.sublist(
-                                  0, hourOptions.length - 1),
+                      PgCard(
+                        padding: const EdgeInsets.all(14),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: _d.is24Hours
+                                    ? AppColors.lime.withValues(alpha: 0.16)
+                                    : AppColors.raised,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              alignment: Alignment.center,
+                              child: Icon(
+                                LucideIcons.clock,
+                                size: 17,
+                                color: _d.is24Hours
+                                    ? AppColors.lime
+                                    : AppColors.muted,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: PgSelect(
-                              label: 'Closes',
-                              value: _d.close,
-                              onChanged: (v) =>
-                                  setState(() => _d = _d.copyWith(close: v)),
-                              options: hourOptions.sublist(1),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Open 24 hours',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.fg,
+                                    ),
+                                  ),
+                                  Text(
+                                    _d.is24Hours
+                                        ? 'Players can book any hour (00:00 – 24:00)'
+                                        : 'Currently open ${_d.open} – ${_d.close}',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
+                            Toggle(
+                              on: _d.is24Hours,
+                              onChanged: (v) => setState(() {
+                                if (v) {
+                                  _d = _d.copyWith(
+                                    open: '00:00',
+                                    close: '00:00',
+                                  );
+                                } else {
+                                  _d = _d.copyWith(
+                                    open: '08:00',
+                                    close: '23:00',
+                                  );
+                                }
+                              }),
+                            ),
+                          ],
+                        ),
                       ),
+                      if (!_d.is24Hours)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: PgSelect(
+                                label: 'Opens',
+                                value: allOpenHourOptions.contains(_d.open)
+                                    ? _d.open
+                                    : '08:00',
+                                onChanged: (v) =>
+                                    setState(() => _d = _d.copyWith(open: v)),
+                                options: allOpenHourOptions,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: PgSelect(
+                                label: 'Closes',
+                                value: allCloseHourOptions.contains(_d.close)
+                                    ? _d.close
+                                    : '23:00',
+                                onChanged: (v) =>
+                                    setState(() => _d = _d.copyWith(close: v)),
+                                options: allCloseHourOptions,
+                              ),
+                            ),
+                          ],
+                        ),
                     ],
                   ),
+                  const SizedBox(height: 28),
+                  _buildPeakHoursBlock(),
                   const SizedBox(height: 28),
                   PgCard(
                     padding: const EdgeInsets.all(16),
@@ -1141,6 +1214,149 @@ class _PitchFormScreenState extends State<PitchFormScreen> {
                 ],
               ),
             ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  List<int> _openHoursList() {
+    if (_d.is24Hours) return [for (int h = 0; h < 24; h++) h];
+    final openM = toMin(_d.open);
+    final closeM = toMin(_d.close, isClose: true);
+    if (closeM > openM) {
+      return [for (int m = openM; m < closeM; m += 60) (m ~/ 60) % 24];
+    }
+    // Overnight schedule (e.g. 18:00 -> 02:00)
+    final out = <int>[];
+    for (int m = openM; m < 1440; m += 60) {
+      out.add((m ~/ 60) % 24);
+    }
+    for (int m = 0; m < closeM; m += 60) {
+      out.add((m ~/ 60) % 24);
+    }
+    return out;
+  }
+
+  Widget _buildPeakHoursBlock() {
+    final openHours = _openHoursList();
+    final selected = _d.effectivePeakHours.toSet();
+    final summary = formatPeakHoursSummary(_d);
+
+    void applyPeakHours(Iterable<int> hours) {
+      final list = hours.toSet().toList()..sort();
+      setState(() {
+        _d = _d.copyWith(
+          peakHours: list,
+          peakFrom: list.isNotEmpty ? list.first : 24,
+        );
+      });
+    }
+
+    return FormBlock(
+      title: 'Peak hours',
+      hint: 'Tap the hours that use your Peak price (${fmtDH(_d.peakPrice)}/h). Active: $summary',
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            PgChip(
+              onTap: () => applyPeakHours(
+                openHours.where((h) => h >= 18 && h <= 22),
+              ),
+              child: const Text('Evenings 18–23'),
+            ),
+            PgChip(
+              onTap: () => applyPeakHours(
+                openHours.where((h) => h >= 20),
+              ),
+              child: const Text('Night 20–00'),
+            ),
+            PgChip(
+              onTap: () => applyPeakHours(openHours),
+              child: const Text('All open hours'),
+            ),
+            PgChip(
+              onTap: () => setState(() {
+                _d = _d.copyWith(peakHours: const [], peakFrom: 24);
+              }),
+              child: const Text('No peak'),
+            ),
+          ],
+        ),
+        PgCard(
+          padding: const EdgeInsets.all(12),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final h in openHours)
+                () {
+                  final active = selected.contains(h);
+                  final label = '${h.toString().padLeft(2, '0')}:00';
+                  return GestureDetector(
+                    onTap: () {
+                      final next = Set<int>.from(selected);
+                      if (active) {
+                        next.remove(h);
+                      } else {
+                        next.add(h);
+                      }
+                      if (next.isEmpty) {
+                        setState(() {
+                          _d = _d.copyWith(peakHours: const [], peakFrom: 24);
+                        });
+                      } else {
+                        applyPeakHours(next);
+                      }
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 140),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: active
+                            ? AppColors.warn.withValues(alpha: 0.18)
+                            : AppColors.raised,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: active
+                              ? AppColors.warn.withValues(alpha: 0.7)
+                              : AppColors.line,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (active) ...[
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: const BoxDecoration(
+                                color: AppColors.warn,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          Text(
+                            label,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight:
+                                  active ? FontWeight.w700 : FontWeight.w500,
+                              color: active ? AppColors.warn : AppColors.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }(),
+            ],
           ),
         ),
       ],

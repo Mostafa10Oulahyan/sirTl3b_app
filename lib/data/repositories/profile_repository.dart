@@ -74,14 +74,29 @@ class SupabaseProfileRepository implements ProfileRepository {
     // 1. Primary path: Direct PostgreSQL RPC reading Supabase-verified Clerk JWT claims
     // (`auth.jwt()`). Works immediately with Supabase Third-Party Auth without needing
     // Edge Functions deployed.
+    // Check if the user already has a saved profile first so reloading the app
+    // never overwrites an updated Supabase display_name/avatar_url with a stale
+    // Clerk JWT claim.
+    DbProfile? existingProfile;
+    try {
+      existingProfile = await getMyProfile(
+        callerClerkUserId: clerkUser.clerkUserId,
+      );
+    } catch (_) {}
+
+    final hasSavedName = existingProfile?.displayName != null &&
+        existingProfile!.displayName!.trim().isNotEmpty;
+    final hasSavedAvatar = existingProfile?.avatarUrl != null &&
+        existingProfile!.avatarUrl!.trim().isNotEmpty;
+
     DbProfile? rpcProfile;
     try {
       final raw = await client.rpc(
         'sync_my_clerk_profile',
         params: {
           'p_locale': locale,
-          'p_display_name': clerkUser.displayName,
-          'p_avatar_url': clerkUser.avatarUrl,
+          'p_display_name': hasSavedName ? null : clerkUser.displayName,
+          'p_avatar_url': hasSavedAvatar ? null : clerkUser.avatarUrl,
         },
       );
       if (raw is Map) {

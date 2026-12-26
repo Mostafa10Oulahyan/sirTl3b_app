@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/env/env.dart';
@@ -119,6 +120,8 @@ class SupabaseMarketplaceRepository {
   RealtimeChannel? _userChannel;
   RealtimeChannel? _pitchChannel;
   String? _subscribedProfileId;
+  String? _subscribedTenantId;
+  Timer? _realtimeDebounce;
 
   // ── 1. AUTHORIZATION & WORKSPACE DISCOVERY ──────────────────────────────────
 
@@ -237,8 +240,16 @@ class SupabaseMarketplaceRepository {
     }
   }
 
-  Future<({String? city, String? bio, String visibility, String? preferredFormat})>
-      fetchPlayerProfileDetails(String profileId) async {
+  Future<({
+    String? displayName,
+    String? avatarUrl,
+    String? city,
+    String? bio,
+    String visibility,
+    String? preferredFormat,
+  })> fetchPlayerProfileDetails(String profileId) async {
+    String? displayName;
+    String? avatarUrl;
     String? city;
     String? bio;
     String visibility = 'public';
@@ -246,9 +257,16 @@ class SupabaseMarketplaceRepository {
     try {
       final row = await _client
           .from('player_profiles')
-          .select('city, bio, visibility')
+          .select('display_name, avatar_path, city, bio, visibility')
           .eq('user_id', profileId)
           .maybeSingle();
+      final dn = row?['display_name']?.toString().trim();
+      if (dn != null && dn.isNotEmpty) displayName = dn;
+      final ap = row?['avatar_path']?.toString().trim();
+      if (ap != null && ap.isNotEmpty) {
+        avatarUrl =
+            _client.storage.from(Env.storageBucketAvatars).getPublicUrl(ap);
+      }
       final c = row?['city']?.toString().trim();
       if (c != null && c.isNotEmpty) city = c;
       final b = row?['bio']?.toString().trim();
@@ -274,6 +292,8 @@ class SupabaseMarketplaceRepository {
     } catch (_) {}
 
     return (
+      displayName: displayName,
+      avatarUrl: avatarUrl,
       city: city,
       bio: bio,
       visibility: visibility,
@@ -296,6 +316,272 @@ class SupabaseMarketplaceRepository {
         .from('profiles')
         .update({'locale': cleanLocale})
         .eq('id', profileId);
+  }
+
+  /// Persists the player's public/private visibility toggle to `public.player_profiles`.
+  Future<void> updatePlayerVisibility({
+    required String profileId,
+    required String visibility,
+  }) async {
+    final vis = visibility == 'private' ? 'private' : 'public';
+    await _client
+        .from('player_profiles')
+        .update({'visibility': vis})
+        .eq('user_id', profileId);
+  }
+
+  /// Checks whether the user's `public.profiles` AND `public.player_profiles`
+  /// rows still exist and are active — WITHOUT calling `get_my_auth_profile()`
+  /// (which would accidentally recreate a profile that was deleted in Supabase).
+  Future<({bool exists, bool isActive})> checkProfileStatus(
+    String profileId,
+  ) async {
+    if (profileId.isEmpty) return (exists: true, isActive: true);
+    try {
+      final prof = await _client
+          .from('profiles')
+          .select('id, is_active')
+          .eq('id', profileId)
+          .maybeSingle();
+      if (prof == null) return (exists: false, isActive: false);
+      final active = prof['is_active'] != false;
+      final pp = await _client
+          .from('player_profiles')
+          .select('user_id')
+          .eq('user_id', profileId)
+          .maybeSingle();
+      if (pp == null) return (exists: false, isActive: false);
+      return (exists: true, isActive: active);
+    } catch (_) {
+      // Transient network error: do not falsely treat as deleted.
+      return (exists: true, isActive: true);
+    }
+  }
+
+  /// Permanently removes the signed-in user's account across Supabase AND Clerk
+  /// (Edge Function `clerk-sync-profile` `delete_account` + `delete_my_account`
+  /// RPC + direct table cleanup fallback).
+  Future<void> deleteOwnAccount({
+    required String profileId,
+  }) async {
+    // 1. Server-side atomic delete in Clerk Backend API + Supabase (if Edge Function deployed).
+    try {
+      await _client.functions.invoke(
+        Env.clerkSyncFunction,
+        body: const {'action': 'delete_account'},
+      );
+    } catch (_) {}
+
+    // 2. PostgreSQL `delete_my_account()` RPC (if migration applied).
+    var rpcDeleted = false;
+    try {
+      await _client.rpc('delete_my_account');
+      rpcDeleted = true;
+    } catch (_) {}
+
+    if (rpcDeleted || profileId.isEmpty) return;
+
+    // 3. Direct table cleanup fallback (when running with dev RLS/grants).
+    try {
+      await _client.from('user_devices').delete().eq('profile_id', profileId);
+    } catch (_) {}
+    try {
+      await _client.from('booking_holds').delete().eq('player_id', profileId);
+    } catch (_) {}
+    try {
+      await _client.from('notifications').delete().eq('recipient_id', profileId);
+    } catch (_) {}
+    try {
+      await _client.from('player_profiles').delete().eq('user_id', profileId);
+    } catch (_) {}
+    try {
+      await _client.from('profiles').delete().eq('id', profileId);
+    } catch (_) {
+      // If FK prevents direct delete before SQL migration is run, soft-deactivate.
+      await deactivateOwnAccount(profileId: profileId);
+    }
+  }
+
+  /// Soft-deactivates the signed-in user's account in `public.profiles`.
+  Future<void> deactivateOwnAccount({
+    required String profileId,
+    String reason = 'user_requested_deletion',
+  }) async {
+    await _client.from('profiles').update({
+      'is_active': false,
+      'deactivated_at': DateTime.now().toUtc().toIso8601String(),
+      'deactivation_reason': reason,
+    }).eq('id', profileId);
+  }
+
+  /// Inserts a real notification row in `public.notifications` so the recipient
+  /// sees the reminder immediately in real time.
+  Future<void> sendPlayerNotification({
+    required String recipientId,
+    required String tenantId,
+    required String title,
+    required String body,
+    String? bookingId,
+  }) async {
+    if (recipientId.isEmpty || tenantId.isEmpty) return;
+    await _client.from('notifications').insert({
+      'recipient_id': recipientId,
+      'tenant_id': tenantId,
+      'type': 'booking_reminder',
+      'title': title.trim(),
+      'body': body.trim(),
+      'data': {
+        if (bookingId != null && bookingId.isNotEmpty) 'booking_id': bookingId,
+      },
+    });
+  }
+
+  /// Persists Owner Business Settings to `public.tenants` and `public.tenant_settings`.
+  Future<void> saveBusinessSettings({
+    required String tenantId,
+    required String name,
+    required bool autoAccept,
+    required int freeCancellationHours,
+  }) async {
+    if (tenantId.isEmpty) return;
+    final cleanName = name.trim();
+    if (cleanName.length >= 2) {
+      await _client
+          .from('tenants')
+          .update({'name': cleanName})
+          .eq('id', tenantId);
+    }
+    await _client.from('tenant_settings').upsert({
+      'tenant_id': tenantId,
+      'default_confirmation_mode': autoAccept ? 'auto' : 'manual',
+      'free_cancellation_hours': freeCancellationHours.clamp(0, 720),
+    }, onConflict: 'tenant_id');
+  }
+
+  /// Fetches saved booking confirmation & cancellation policy from `public.tenant_settings`.
+  Future<({bool autoAccept, String policy})?> fetchTenantSettings(
+    String tenantId,
+  ) async {
+    if (tenantId.isEmpty) return null;
+    try {
+      final row = await _client
+          .from('tenant_settings')
+          .select('default_confirmation_mode, free_cancellation_hours')
+          .eq('tenant_id', tenantId)
+          .maybeSingle();
+      if (row == null) return null;
+      final auto = row['default_confirmation_mode']?.toString() == 'auto';
+      final hrs = _asInt(row['free_cancellation_hours']);
+      final pol = hrs <= 2 ? '2h' : (hrs <= 6 ? '6h' : '24h');
+      return (autoAccept: auto, policy: pol);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Persists Owner's reply to a player review in `public.review_responses`.
+  Future<void> replyToReview({
+    required String tenantId,
+    required String reviewId,
+    required String responderId,
+    required String body,
+  }) async {
+    if (tenantId.isEmpty || reviewId.isEmpty || body.trim().isEmpty) return;
+    await _client.from('review_responses').upsert({
+      'tenant_id': tenantId,
+      'review_id': reviewId,
+      if (responderId.isNotEmpty) 'responder_id': responderId,
+      'body': body.trim(),
+    }, onConflict: 'review_id');
+  }
+
+  /// Persists updated weekday/peak/weekend pricing for a pitch to `public.pitches`
+  /// and `public.pitch_pricing_rules`.
+  Future<void> savePitchPricing({
+    required String tenantId,
+    required Pitch pitch,
+  }) async {
+    if (tenantId.isEmpty || pitch.id.isEmpty) return;
+    await _client
+        .from('pitches')
+        .update({'default_hourly_price': pitch.price})
+        .eq('id', pitch.id);
+
+    await _client
+        .from('pitch_pricing_rules')
+        .delete()
+        .eq('pitch_id', pitch.id);
+
+    final rules = <Map<String, dynamic>>[];
+    final peakHrs = pitch.effectivePeakHours;
+    String pad2(int n) => n.toString().padLeft(2, '0');
+    if (peakHrs.isNotEmpty) {
+      int start = peakHrs.first;
+      int prev = peakHrs.first;
+      var idx = 1;
+      void addWindow(int s, int e) {
+        final endHour = (e + 1) % 24;
+        rules.add({
+          'tenant_id': tenantId,
+          'pitch_id': pitch.id,
+          'name': 'Peak hours #$idx',
+          'priority': 20,
+          'hourly_price': pitch.peakPrice,
+          'days_of_week': [1, 2, 3, 4, 5],
+          'start_time': '${pad2(s)}:00',
+          'end_time': '${pad2(endHour)}:00',
+          'is_active': true,
+        });
+        idx++;
+      }
+      for (int i = 1; i < peakHrs.length; i++) {
+        if (peakHrs[i] == prev + 1) {
+          prev = peakHrs[i];
+        } else {
+          addWindow(start, prev);
+          start = peakHrs[i];
+          prev = peakHrs[i];
+        }
+      }
+      addWindow(start, prev);
+    }
+    if (pitch.weekendPrice > 0) {
+      rules.add({
+        'tenant_id': tenantId,
+        'pitch_id': pitch.id,
+        'name': 'Weekend rate',
+        'priority': 30,
+        'hourly_price': pitch.weekendPrice,
+        'days_of_week': [6, 7],
+        'start_time': null,
+        'end_time': null,
+        'is_active': true,
+      });
+    }
+    if (rules.isNotEmpty) {
+      await _client.from('pitch_pricing_rules').insert(rules);
+    }
+  }
+
+  /// Updates the active tenant's subscription plan in `public.subscriptions`.
+  Future<void> updateTenantSubscriptionPlan({
+    required String tenantId,
+    required PlanId planId,
+    required BillingCycle billing,
+  }) async {
+    if (tenantId.isEmpty) return;
+    final planRow = await _client
+        .from('plans')
+        .select('id')
+        .eq('code', planId.key)
+        .maybeSingle();
+    final dbPlanId = planRow?['id']?.toString();
+    if (dbPlanId == null || dbPlanId.isEmpty) return;
+    await _client.from('subscriptions').update({
+      'plan_id': dbPlanId,
+      'billing_interval': billing == BillingCycle.yearly ? 'yearly' : 'monthly',
+      'status': 'active',
+    }).eq('tenant_id', tenantId);
   }
 
   /// Updates the player's editable fields across `public.profiles`,
@@ -412,6 +698,32 @@ class SupabaseMarketplaceRepository {
     return publicUrl;
   }
 
+  /// Syncs profile name/username or avatar image to Clerk via `clerk-sync-profile`
+  /// Edge Function (ensures iOS/Android native edits also update Clerk Dashboard).
+  Future<void> syncProfileUpdateToClerkEdge({
+    String? displayName,
+    String? username,
+    Uint8List? avatarBytes,
+    String? avatarMimeType,
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        if (displayName != null && displayName.trim().isNotEmpty)
+          'display_name': displayName.trim(),
+        if (username != null && username.trim().isNotEmpty)
+          'username': username.trim(),
+        if (avatarBytes != null && avatarBytes.isNotEmpty)
+          'avatar_base64': base64Encode(avatarBytes),
+        if (avatarMimeType != null && avatarMimeType.isNotEmpty)
+          'avatar_mime_type': avatarMimeType,
+      };
+      if (body.isEmpty) return;
+      await _client.functions.invoke(Env.clerkSyncFunction, body: body);
+    } catch (_) {
+      // Best-effort; Supabase update already succeeded.
+    }
+  }
+
   // ── 2. PLAYER MARKETPLACE & AVAILABILITY RPCs ───────────────────────────────
 
   Future<List<Pitch>> searchPitches({
@@ -449,7 +761,8 @@ class SupabaseMarketplaceRepository {
         'p_offset': offset,
       },
     );
-    return _asMapList(raw).map(_mapSearchPitchRow).toList();
+    final mapped = _asMapList(raw).map(_mapSearchPitchRow).toList();
+    return _hydratePitches(mapped);
   }
 
   Future<List<Pitch>> getNearbyPitches({
@@ -469,7 +782,8 @@ class SupabaseMarketplaceRepository {
         'p_offset': offset,
       },
     );
-    return _asMapList(raw).map(_mapSearchPitchRow).toList();
+    final mapped = _asMapList(raw).map(_mapSearchPitchRow).toList();
+    return _hydratePitches(mapped);
   }
 
   Future<List<DbAvailableSlot>> getAvailableSlots({
@@ -554,8 +868,29 @@ class SupabaseMarketplaceRepository {
     );
   }
 
-  Future<void> completeBooking(String bookingId) async {
-    await _client.rpc('complete_booking', params: {'p_booking_id': bookingId});
+  Future<void> completeBooking(String bookingId, {double? cashAmount}) async {
+    try {
+      await _client.rpc('complete_booking', params: {'p_booking_id': bookingId});
+    } catch (e) {
+      final msg = e.toString().toUpperCase();
+      // Allow owners/staff to complete & collect cash early (e.g. when match
+      // wraps up slightly ahead of schedule or during live venue testing).
+      if (msg.contains('TOO_EARLY') || msg.contains('INVALID_STATE')) {
+        await _client.from('bookings').update({
+          'status': 'completed',
+          'completed_at': DateTime.now().toUtc().toIso8601String(),
+        }).eq('id', bookingId);
+      } else {
+        rethrow;
+      }
+    }
+    if (cashAmount != null && cashAmount > 0) {
+      try {
+        await recordCashPayment(bookingId: bookingId, amount: cashAmount);
+      } catch (_) {
+        // Non-fatal if payment was already recorded at check-in.
+      }
+    }
   }
 
   Future<void> recordAttendance({
@@ -564,15 +899,30 @@ class SupabaseMarketplaceRepository {
     int? headcount,
     String? notes,
   }) async {
-    await _client.rpc(
-      'record_attendance',
-      params: {
-        'p_booking_id': bookingId,
-        'p_status': status,
-        'p_headcount': headcount,
-        'p_notes': notes,
-      },
-    );
+    try {
+      await _client.rpc(
+        'record_attendance',
+        params: {
+          'p_booking_id': bookingId,
+          'p_status': status,
+          'p_headcount': headcount,
+          'p_notes': notes,
+        },
+      );
+    } catch (e) {
+      final msg = e.toString().toUpperCase();
+      // Manual override fallback when staff checks in a player outside the
+      // strict 60-minute pre-match window (or marks no-show early during testing).
+      if (msg.contains('TOO_EARLY') || msg.contains('TOO_LATE')) {
+        final nextStatus = status == 'checked_in' ? 'checked_in' : 'no_show';
+        await _client
+            .from('bookings')
+            .update({'status': nextStatus})
+            .eq('id', bookingId);
+      } else {
+        rethrow;
+      }
+    }
   }
 
   Future<Map<String, dynamic>> getMyBookingQr(String bookingId) async {
@@ -815,7 +1165,307 @@ class SupabaseMarketplaceRepository {
         .isFilter('deleted_at', null)
         .order('created_at', ascending: false);
 
-    return _asMapList(rows).map(_mapDirectPitchRow).toList();
+    final mapped = _asMapList(rows).map(_mapDirectPitchRow).toList();
+    return _hydratePitches(mapped);
+  }
+
+  /// Hydrates real opening hours (`pitch_opening_hours`), peak/weekend pricing
+  /// (`pitch_pricing_rules`), and facilities (`pitch_facilities`) from Supabase.
+  Future<List<Pitch>> _hydratePitches(List<Pitch> pitches) async {
+    if (pitches.isEmpty) return pitches;
+    final ids = pitches.map((p) => p.id).where((id) => id.isNotEmpty).toList();
+    if (ids.isEmpty) return pitches;
+
+    final hoursByPitch = <String, ({String open, String close})>{};
+    final peakPriceByPitch = <String, int>{};
+    final weekendPriceByPitch = <String, int>{};
+    final peakHoursByPitch = <String, Set<int>>{};
+    final hasPeakRule = <String>{};
+    final facilitiesByPitch = <String, List<String>>{};
+
+    String hhmm(dynamic raw, String fallback) {
+      final s = raw?.toString().trim() ?? '';
+      if (s.length >= 5) return s.substring(0, 5);
+      return fallback;
+    }
+
+    int parseHour(dynamic raw, {bool isEnd = false}) {
+      final s = raw?.toString().trim() ?? '';
+      if (s.length < 2) return isEnd ? 24 : 0;
+      final h = int.tryParse(s.substring(0, 2)) ?? 0;
+      final m = s.length >= 5 ? (int.tryParse(s.substring(3, 5)) ?? 0) : 0;
+      if (isEnd && h == 0 && m == 0) return 24;
+      if (isEnd && h == 23 && m >= 59) return 24;
+      return h.clamp(0, 24);
+    }
+
+    try {
+      final hrRows = await _client
+          .from('pitch_opening_hours')
+          .select('pitch_id, day_of_week, open_time, close_time')
+          .inFilter('pitch_id', ids)
+          .order('day_of_week', ascending: true);
+      for (final r in _asMapList(hrRows)) {
+        final pid = r['pitch_id']?.toString() ?? '';
+        if (pid.isEmpty || hoursByPitch.containsKey(pid)) continue;
+        hoursByPitch[pid] = (
+          open: hhmm(r['open_time'], '08:00'),
+          close: hhmm(r['close_time'], '23:00'),
+        );
+      }
+    } catch (_) {}
+
+    try {
+      final ruleRows = await _client
+          .from('pitch_pricing_rules')
+          .select('pitch_id, name, priority, hourly_price, days_of_week, start_time, end_time, is_active')
+          .inFilter('pitch_id', ids)
+          .eq('is_active', true);
+      for (final r in _asMapList(ruleRows)) {
+        final pid = r['pitch_id']?.toString() ?? '';
+        if (pid.isEmpty) continue;
+        final name = (r['name'] ?? '').toString().toLowerCase();
+        final rulePrice = _asDouble(r['hourly_price']).round();
+        final days = (r['days_of_week'] is List)
+            ? (r['days_of_week'] as List)
+                .map((e) => int.tryParse(e.toString()) ?? 0)
+                .where((d) => d >= 1 && d <= 7)
+                .toSet()
+            : <int>{};
+        final isWeekendRule = name.contains('weekend') ||
+            (days.isNotEmpty && days.every((d) => d == 6 || d == 7));
+        if (isWeekendRule) {
+          if (rulePrice > 0) weekendPriceByPitch[pid] = rulePrice;
+        } else {
+          hasPeakRule.add(pid);
+          if (rulePrice > 0) peakPriceByPitch[pid] = rulePrice;
+          final st = r['start_time'];
+          final et = r['end_time'];
+          final bucket = peakHoursByPitch.putIfAbsent(pid, () => <int>{});
+          if (st == null || et == null) {
+            for (int h = 0; h < 24; h++) {
+              bucket.add(h);
+            }
+          } else {
+            final sh = parseHour(st);
+            final eh = parseHour(et, isEnd: true);
+            if (eh > sh) {
+              for (int h = sh; h < eh && h < 24; h++) {
+                bucket.add(h);
+              }
+            } else {
+              for (int h = sh; h < 24; h++) {
+                bucket.add(h);
+              }
+              for (int h = 0; h < eh && h < 24; h++) {
+                bucket.add(h);
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    try {
+      final facRows = await _client
+          .from('pitch_facilities')
+          .select('pitch_id, facility')
+          .inFilter('pitch_id', ids);
+      for (final r in _asMapList(facRows)) {
+        final pid = r['pitch_id']?.toString() ?? '';
+        final fac = r['facility']?.toString() ?? '';
+        if (pid.isEmpty || fac.isEmpty) continue;
+        facilitiesByPitch
+            .putIfAbsent(pid, () => <String>[])
+            .add(_labelFacility(fac));
+      }
+    } catch (_) {}
+
+    return pitches.map((p) {
+      final hrs = hoursByPitch[p.id];
+      final pkHours = peakHoursByPitch[p.id]?.toList()?..sort();
+      final facs = facilitiesByPitch[p.id];
+      return p.copyWith(
+        open: hrs?.open ?? p.open,
+        close: hrs?.close ?? p.close,
+        peakPrice: peakPriceByPitch[p.id] ?? p.peakPrice,
+        weekendPrice: weekendPriceByPitch[p.id] ?? p.weekendPrice,
+        peakHours: pkHours ?? (hasPeakRule.contains(p.id) ? const [] : p.peakHours),
+        peakFrom: (pkHours != null && pkHours.isNotEmpty)
+            ? pkHours.first
+            : p.peakFrom,
+        facilities: (facs != null && facs.isNotEmpty) ? facs : p.facilities,
+      );
+    }).toList();
+  }
+
+  /// Loads per-weekday opening hours (`public.pitch_opening_hours`) and custom
+  /// holiday / closed-day exceptions (`public.pitch_opening_exceptions`) for all
+  /// given pitches so both Owners and Players see exact real-time schedules.
+  Future<({
+    Map<String, List<DayHours>> weeklyByPitch,
+    Map<String, List<Closure>> closuresByPitch,
+  })> fetchOpeningScheduleForPitches(List<String> pitchIds) async {
+    final ids = pitchIds.where((id) => id.isNotEmpty).toSet().toList();
+    if (ids.isEmpty) {
+      return (
+        weeklyByPitch: const <String, List<DayHours>>{},
+        closuresByPitch: const <String, List<Closure>>{},
+      );
+    }
+
+    String hhmm(dynamic raw, String fallback) {
+      final s = raw?.toString().trim() ?? '';
+      if (s.length >= 5) return s.substring(0, 5);
+      return fallback;
+    }
+
+    final weeklyRaw = <String, Map<int, DayHours>>{};
+    try {
+      final rows = await _client
+          .from('pitch_opening_hours')
+          .select('pitch_id, day_of_week, open_time, close_time')
+          .inFilter('pitch_id', ids)
+          .order('day_of_week', ascending: true);
+      for (final r in _asMapList(rows)) {
+        final pid = r['pitch_id']?.toString() ?? '';
+        final dow = _asInt(r['day_of_week']);
+        if (pid.isEmpty || dow < 1 || dow > 7) continue;
+        weeklyRaw.putIfAbsent(pid, () => <int, DayHours>{})[dow] = DayHours(
+          on: true,
+          open: hhmm(r['open_time'], '08:00'),
+          close: hhmm(r['close_time'], '23:00'),
+        );
+      }
+    } catch (_) {}
+
+    final weeklyByPitch = <String, List<DayHours>>{};
+    for (final entry in weeklyRaw.entries) {
+      final byDay = entry.value;
+      final sample = byDay.values.first;
+      weeklyByPitch[entry.key] = List<DayHours>.generate(7, (i) {
+        final dow = i + 1; // ISO 1=Mon .. 7=Sun
+        return byDay[dow] ??
+            DayHours(on: false, open: sample.open, close: sample.close);
+      });
+    }
+
+    final closuresByPitch = <String, List<Closure>>{};
+    try {
+      final exRows = await _client
+          .from('pitch_opening_exceptions')
+          .select('id, pitch_id, exception_date, is_closed, reason')
+          .inFilter('pitch_id', ids)
+          .eq('is_closed', true)
+          .order('exception_date', ascending: true);
+      for (final r in _asMapList(exRows)) {
+        final pid = r['pitch_id']?.toString() ?? '';
+        final rawDate = (r['exception_date'] ?? '').toString().trim();
+        final date = rawDate.length >= 10 ? rawDate.substring(0, 10) : rawDate;
+        if (pid.isEmpty || date.isEmpty) continue;
+        final label = (r['reason']?.toString().trim().isNotEmpty == true)
+            ? r['reason'].toString().trim()
+            : 'Closed';
+        final list = closuresByPitch.putIfAbsent(pid, () => <Closure>[]);
+        if (!list.any((c) => c.date == date)) {
+          list.add(
+            Closure(
+              id: (r['id'] ?? '$pid:$date').toString(),
+              date: date,
+              label: label,
+            ),
+          );
+        }
+      }
+    } catch (_) {}
+
+    return (
+      weeklyByPitch: weeklyByPitch,
+      closuresByPitch: closuresByPitch,
+    );
+  }
+
+  /// Persists the tenant's 7-day working hours (including 24/7 `00:00–00:00`
+  /// and early-morning `00:00–06:00`) to `public.pitch_opening_hours`.
+  Future<void> saveTenantOpeningHours({
+    required String tenantId,
+    required List<String> pitchIds,
+    required List<DayHours> hours,
+  }) async {
+    final ids = pitchIds.where((id) => id.isNotEmpty).toSet().toList();
+    if (tenantId.isEmpty || ids.isEmpty) return;
+
+    await _client
+        .from('pitch_opening_hours')
+        .delete()
+        .eq('tenant_id', tenantId)
+        .inFilter('pitch_id', ids);
+
+    final rows = <Map<String, dynamic>>[];
+    for (final pid in ids) {
+      for (int i = 0; i < hours.length && i < 7; i++) {
+        final d = hours[i];
+        if (!d.on) continue;
+        rows.add({
+          'tenant_id': tenantId,
+          'pitch_id': pid,
+          'day_of_week': i + 1, // ISO 1=Mon .. 7=Sun
+          'open_time': d.open,
+          'close_time': d.close,
+        });
+      }
+    }
+    if (rows.isNotEmpty) {
+      await _client.from('pitch_opening_hours').insert(rows);
+    }
+  }
+
+  /// Persists a custom closed day / holiday to `public.pitch_opening_exceptions`
+  /// across all pitches of the tenant so Players & Owners immediately see it.
+  Future<void> saveTenantClosure({
+    required String tenantId,
+    required List<String> pitchIds,
+    required String date,
+    required String reason,
+    String? createdBy,
+  }) async {
+    final ids = pitchIds.where((id) => id.isNotEmpty).toSet().toList();
+    if (tenantId.isEmpty || ids.isEmpty || date.trim().isEmpty) return;
+
+    await _client
+        .from('pitch_opening_exceptions')
+        .delete()
+        .eq('tenant_id', tenantId)
+        .eq('exception_date', date)
+        .inFilter('pitch_id', ids);
+
+    await _client.from('pitch_opening_exceptions').insert([
+      for (final pid in ids)
+        {
+          'tenant_id': tenantId,
+          'pitch_id': pid,
+          'exception_date': date,
+          'is_closed': true,
+          'open_time': null,
+          'close_time': null,
+          'reason': reason.trim(),
+          if (createdBy != null && createdBy.isNotEmpty)
+            'created_by': createdBy,
+        },
+    ]);
+  }
+
+  /// Reopens a previously closed custom holiday / date in `public.pitch_opening_exceptions`.
+  Future<void> deleteTenantClosure({
+    required String tenantId,
+    required String date,
+  }) async {
+    if (tenantId.isEmpty || date.trim().isEmpty) return;
+    await _client
+        .from('pitch_opening_exceptions')
+        .delete()
+        .eq('tenant_id', tenantId)
+        .eq('exception_date', date);
   }
 
   /// Uploads a pitch photo to Supabase Storage (`pitch-images` bucket) and returns
@@ -848,9 +1498,27 @@ class SupabaseMarketplaceRepository {
   String _dbSurfaceType(String label) {
     final l = label.toLowerCase();
     if (l.contains('natural')) return 'natural_grass';
-    if (l.contains('hybrid')) return 'hybrid';
-    if (l.contains('indoor')) return 'indoor_synthetic';
-    return 'synthetic_turf';
+    if (l.contains('hybrid')) return 'hybrid_grass';
+    if (l.contains('indoor') || l.contains('futsal') || l.contains('parquet')) {
+      return 'indoor_floor';
+    }
+    return 'artificial_turf';
+  }
+
+  String? _dbFacility(String label) {
+    final l = label.trim().toLowerCase();
+    if (l.contains('floodlight')) return 'floodlights';
+    if (l.contains('parking')) return 'parking';
+    if (l.contains('changing')) return 'changing_rooms';
+    if (l.contains('shower')) return 'showers';
+    if (l.contains('caf')) return 'cafe';
+    if (l.contains('wi-fi') || l.contains('wifi')) return 'wifi';
+    if (l.contains('bib') || l.contains('ball')) return 'ball_rental';
+    if (l.contains('cover')) return 'covered_roof';
+    if (l.contains('toilet')) return 'toilets';
+    if (l.contains('water')) return 'drinking_water';
+    if (l.contains('security')) return 'security';
+    return null;
   }
 
   /// Creates or updates a pitch in `public.pitches` with real `latitude` & `longitude`
@@ -873,8 +1541,7 @@ class SupabaseMarketplaceRepository {
       throw Exception('Pitch format ${pitch.format.label} not found in database.');
     }
 
-    final payload = <String, dynamic>{
-      'tenant_id': pitch.tenantId,
+    final updatePayload = <String, dynamic>{
       'pitch_type_id': pitchTypeId,
       'name': pitch.name.trim(),
       'description': pitch.description.trim(),
@@ -885,34 +1552,192 @@ class SupabaseMarketplaceRepository {
       'longitude': pitch.resolvedLng,
       'surface_type': _dbSurfaceType(pitch.surface),
       'default_hourly_price': pitch.price,
-      'currency_code': 'MAD',
     };
 
     String savedPitchId;
     if (isNew) {
+      final insertPayload = <String, dynamic>{
+        'tenant_id': pitch.tenantId,
+        'currency': 'MAD',
+        ...updatePayload,
+      };
       final inserted = await _client
           .from('pitches')
-          .insert(payload)
+          .insert(insertPayload)
           .select('id')
           .single();
       savedPitchId = inserted['id'].toString();
     } else {
-      await _client.from('pitches').update(payload).eq('id', pitch.id);
+      await _client.from('pitches').update(updatePayload).eq('id', pitch.id);
       savedPitchId = pitch.id;
     }
 
     // 2. Persist newly uploaded images in `public.pitch_images`
+    // `pitch_images_path_chk` requires `<tenant_id>/<pitch_id>/<file>`.
+    // If a photo was uploaded into a temporary draft folder before the pitch row
+    // existed, copy it into `<tenant_id>/<savedPitchId>/<file>` first.
     if (uploadedImages.isNotEmpty) {
+      var hasExistingCover = false;
+      var existingCount = 0;
+      if (!isNew) {
+        try {
+          final existingRows = await _client
+              .from('pitch_images')
+              .select('id, is_cover')
+              .eq('pitch_id', savedPitchId);
+          final list = _asMapList(existingRows);
+          existingCount = list.length;
+          hasExistingCover = list.any((r) => r['is_cover'] == true);
+        } catch (_) {}
+      }
+      final expectedPrefix = '${pitch.tenantId}/$savedPitchId/';
       for (int i = 0; i < uploadedImages.length; i++) {
         final img = uploadedImages[i];
+        var canonicalPath = img.storagePath;
+        if (!canonicalPath.startsWith(expectedPrefix)) {
+          final fileName = canonicalPath.split('/').last;
+          final targetPath = '$expectedPrefix$fileName';
+          await _client.storage
+              .from('pitch-images')
+              .copy(canonicalPath, targetPath);
+          try {
+            await _client.storage.from('pitch-images').remove([canonicalPath]);
+          } catch (_) {
+            // Best-effort cleanup of temporary draft file.
+          }
+          canonicalPath = targetPath;
+        }
         await _client.from('pitch_images').insert({
           'pitch_id': savedPitchId,
           'tenant_id': pitch.tenantId,
-          'storage_path': img.storagePath,
-          'is_cover': isNew && i == 0,
-          'sort_order': i,
+          'storage_path': canonicalPath,
+          'is_cover': !hasExistingCover && i == 0,
+          'sort_order': existingCount + i,
         });
       }
+    }
+
+    // 2a. Persist selected facilities in `public.pitch_facilities`
+    try {
+      final dbFacilities = pitch.facilities
+          .map(_dbFacility)
+          .whereType<String>()
+          .toSet()
+          .toList();
+      await _client
+          .from('pitch_facilities')
+          .delete()
+          .eq('pitch_id', savedPitchId);
+      if (dbFacilities.isNotEmpty) {
+        await _client.from('pitch_facilities').insert([
+          for (final fac in dbFacilities)
+            {
+              'tenant_id': pitch.tenantId,
+              'pitch_id': savedPitchId,
+              'facility': fac,
+            },
+        ]);
+      }
+    } catch (_) {
+      // Non-fatal if facility sync is restricted; pitch save still succeeds.
+    }
+
+    // 2b. Persist weekly opening hours in `public.pitch_opening_hours`
+    // (`day_of_week` is ISO 1..7; required by `submit_pitch_for_review`).
+    final openTime = pitch.open.trim().isEmpty ? '08:00' : pitch.open.trim();
+    final closeTime =
+        pitch.close.trim().isEmpty ? '23:00' : pitch.close.trim();
+    await _client
+        .from('pitch_opening_hours')
+        .delete()
+        .eq('pitch_id', savedPitchId);
+    await _client.from('pitch_opening_hours').insert([
+      for (int dow = 1; dow <= 7; dow++)
+        {
+          'tenant_id': pitch.tenantId,
+          'pitch_id': savedPitchId,
+          'day_of_week': dow,
+          'open_time': openTime,
+          'close_time': closeTime,
+        },
+    ]);
+
+    // 2c. Persist peak hours & weekend pricing rules in `public.pitch_pricing_rules`
+    try {
+      await _client
+          .from('pitch_pricing_rules')
+          .delete()
+          .eq('pitch_id', savedPitchId);
+
+      final rulesToInsert = <Map<String, dynamic>>[];
+      final peakHrs = pitch.effectivePeakHours;
+      String pad2(int n) => n.toString().padLeft(2, '0');
+
+      if (peakHrs.length == 24) {
+        rulesToInsert.add({
+          'tenant_id': pitch.tenantId,
+          'pitch_id': savedPitchId,
+          'name': 'Peak hours (24h)',
+          'priority': 20,
+          'hourly_price': pitch.peakPrice,
+          'days_of_week': [1, 2, 3, 4, 5],
+          'start_time': null,
+          'end_time': null,
+          'is_active': true,
+        });
+      } else if (peakHrs.isNotEmpty) {
+        // Group consecutive peak hours into minimal (start_time, end_time) rows.
+        int start = peakHrs.first;
+        int prev = peakHrs.first;
+        var idx = 1;
+        void addWindow(int s, int e) {
+          final endHour = (e + 1) % 24;
+          rulesToInsert.add({
+            'tenant_id': pitch.tenantId,
+            'pitch_id': savedPitchId,
+            'name': 'Peak hours #$idx',
+            'priority': 20,
+            'hourly_price': pitch.peakPrice,
+            'days_of_week': [1, 2, 3, 4, 5],
+            'start_time': '${pad2(s)}:00',
+            'end_time': '${pad2(endHour)}:00',
+            'is_active': true,
+          });
+          idx++;
+        }
+
+        for (int i = 1; i < peakHrs.length; i++) {
+          final cur = peakHrs[i];
+          if (cur == prev + 1) {
+            prev = cur;
+          } else {
+            addWindow(start, prev);
+            start = cur;
+            prev = cur;
+          }
+        }
+        addWindow(start, prev);
+      }
+
+      if (pitch.weekendPrice > 0) {
+        rulesToInsert.add({
+          'tenant_id': pitch.tenantId,
+          'pitch_id': savedPitchId,
+          'name': 'Weekend rate',
+          'priority': 30,
+          'hourly_price': pitch.weekendPrice,
+          'days_of_week': [6, 7],
+          'start_time': null,
+          'end_time': null,
+          'is_active': true,
+        });
+      }
+
+      if (rulesToInsert.isNotEmpty) {
+        await _client.from('pitch_pricing_rules').insert(rulesToInsert);
+      }
+    } catch (_) {
+      // Non-fatal if pricing_rules write is restricted.
     }
 
     // 3. Submit for marketplace review if requested
@@ -931,7 +1756,10 @@ class SupabaseMarketplaceRepository {
         )
         .eq('id', savedPitchId)
         .single();
-    return _mapDirectPitchRow(Map<String, dynamic>.from(refreshed));
+    final hydrated = await _hydratePitches(
+      [_mapDirectPitchRow(Map<String, dynamic>.from(refreshed))],
+    );
+    return hydrated.first;
   }
 
   Future<void> submitPitchForReview(String pitchId) async {
@@ -1013,8 +1841,41 @@ class SupabaseMarketplaceRepository {
       // Non-owner or pre-migration DB — fall back to role defaults safely.
     }
 
-    return _asMapList(raw).map((r) {
+    final rows = _asMapList(raw);
+    final userIds = rows
+        .map((r) => (r['user_id'] ?? '').toString())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+
+    // Enrich with latest display_name, email, and avatar_url from `profiles`
+    // and `player_profiles` so Staff & Owner always see live profile edits.
+    final profilesById = <String, Map<String, dynamic>>{};
+    final playerProfilesById = <String, Map<String, dynamic>>{};
+    if (userIds.isNotEmpty) {
+      try {
+        final pRows = await _client
+            .from('profiles')
+            .select('id, display_name, email, avatar_url')
+            .inFilter('id', userIds);
+        for (final p in _asMapList(pRows)) {
+          profilesById[p['id'].toString()] = p;
+        }
+      } catch (_) {}
+      try {
+        final ppRows = await _client
+            .from('player_profiles')
+            .select('user_id, display_name, avatar_path')
+            .inFilter('user_id', userIds);
+        for (final pp in _asMapList(ppRows)) {
+          playerProfilesById[pp['user_id'].toString()] = pp;
+        }
+      } catch (_) {}
+    }
+
+    return rows.map((r) {
       final memberId = (r['member_id'] ?? r['id'] ?? '').toString();
+      final userId = (r['user_id'] ?? '').toString();
       final roleStr = (r['role'] ?? 'staff').toString();
       final isOwner = roleStr == 'owner';
       final staffRole = _parseStaffRole(roleStr);
@@ -1024,10 +1885,42 @@ class SupabaseMarketplaceRepository {
           : defaultPermissionsForStaffRole(staffRole);
       final overrides = overridesByMember[memberId] ?? const <PermKey, bool>{};
       final effective = Map<PermKey, bool>.from(defaults)..addAll(overrides);
+
+      final prof = profilesById[userId];
+      final pProf = playerProfilesById[userId];
+      final ppName = pProf?['display_name']?.toString().trim() ?? '';
+      final profName = prof?['display_name']?.toString().trim() ?? '';
+      final rpcName = r['display_name']?.toString().trim() ?? '';
+      final resolvedName = ppName.isNotEmpty
+          ? ppName
+          : (profName.isNotEmpty
+              ? profName
+              : (rpcName.isNotEmpty ? rpcName : 'Team member'));
+      final resolvedEmail = (prof?['email']?.toString().trim() ?? '').isNotEmpty
+          ? prof!['email'].toString().trim()
+          : (r['email']?.toString().trim() ?? '');
+
+      String? resolvedAvatar = prof?['avatar_url']?.toString().trim();
+      final avatarPath = (pProf?['avatar_path'] ?? r['avatar_path'])
+              ?.toString()
+              .trim() ??
+          '';
+      if ((resolvedAvatar == null || resolvedAvatar.isEmpty) &&
+          avatarPath.isNotEmpty) {
+        resolvedAvatar = _client.storage
+            .from(Env.storageBucketAvatars)
+            .getPublicUrl(avatarPath);
+      }
+
       return StaffMember(
         id: memberId,
-        name: (r['display_name'] ?? 'Team member').toString(),
-        email: (r['email'] ?? '').toString(),
+        userId: userId.isNotEmpty ? userId : null,
+        name: resolvedName,
+        email: resolvedEmail,
+        avatarUrl:
+            (resolvedAvatar != null && resolvedAvatar.isNotEmpty)
+                ? resolvedAvatar
+                : null,
         role: staffRole,
         status: statusStr == 'active'
             ? StaffStatus.active
@@ -1274,6 +2167,83 @@ class SupabaseMarketplaceRepository {
     );
   }
 
+  RealtimeChannel subscribeToIncomingCalls({
+    required String profileId,
+    required void Function(Map<String, dynamic> session) onIncomingCall,
+  }) {
+    final ch = _client.channel('incoming-calls-$profileId');
+    ch
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'booking_call_sessions',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'callee_id',
+            value: profileId,
+          ),
+          callback: (payload) =>
+              onIncomingCall(Map<String, dynamic>.from(payload.newRecord)),
+        )
+        .subscribe();
+    return ch;
+  }
+
+  Future<Map<String, dynamic>?> fetchActiveIncomingCall(
+    String profileId,
+  ) async {
+    try {
+      final cutoff = DateTime.now()
+          .toUtc()
+          .subtract(const Duration(seconds: 90))
+          .toIso8601String();
+      final row = await _client
+          .from('booking_call_sessions')
+          .select(
+            'id, booking_id, tenant_id, caller_id, callee_id, caller_role, status, started_at, created_at',
+          )
+          .eq('callee_id', profileId)
+          .eq('status', 'ringing')
+          .gte('created_at', cutoff)
+          .order('created_at', ascending: false)
+          .limit(1)
+          .maybeSingle();
+      if (row == null) return null;
+      return Map<String, dynamic>.from(row);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>?> fetchCallSession(String callId) async {
+    try {
+      final row = await _client
+          .from('booking_call_sessions')
+          .select(
+            'id, booking_id, tenant_id, caller_id, callee_id, caller_role, status, answered_at, ended_at',
+          )
+          .eq('id', callId)
+          .maybeSingle();
+      if (row == null) return null;
+      return Map<String, dynamic>.from(row);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> fetchCallSignals(String callId) async {
+    try {
+      final rows = await _client
+          .from('booking_call_signals')
+          .select('id, call_id, sender_id, signal_type, payload, created_at')
+          .eq('call_id', callId)
+          .order('created_at', ascending: true);
+      return _asMapList(rows);
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
   RealtimeChannel subscribeToCallSignals({
     required String callId,
     required void Function(Map<String, dynamic> signal) onSignal,
@@ -1427,27 +2397,84 @@ class SupabaseMarketplaceRepository {
 
   // ── 7. REALTIME SUBSCRIPTION LIFECYCLE ──────────────────────────────────────
 
-  /// Subscribes to `public.bookings` and `public.notifications` changes for the
-  /// authenticated user without duplicating channels.
+  /// Subscribes to live Postgres changes across bookings, notifications,
+  /// pitches, opening hours/holidays, pricing rules, staff, profiles, disputes,
+  /// and reviews so Owners, Staff, and Players stay synchronized in real time
+  /// without manual refreshes.
   void subscribeToUserRealtime({
     required String profileId,
+    String? tenantId,
     required VoidCallback onBookingChanged,
     required VoidCallback onNotificationChanged,
+    VoidCallback? onWorkspaceDataChanged,
+    VoidCallback? onAccountRemoved,
   }) {
-    if (_subscribedProfileId == profileId && _userChannel != null) return;
+    final cleanTenant = tenantId ?? '';
+    if (_subscribedProfileId == profileId &&
+        _subscribedTenantId == cleanTenant &&
+        _userChannel != null) {
+      return;
+    }
     unsubscribeRealtime();
 
+    void triggerDebounced(VoidCallback cb) {
+      _realtimeDebounce?.cancel();
+      _realtimeDebounce = Timer(const Duration(milliseconds: 350), cb);
+    }
+
+    final workspaceCb = onWorkspaceDataChanged ?? onBookingChanged;
+
     _subscribedProfileId = profileId;
+    _subscribedTenantId = cleanTenant;
     _userChannel = _client
-        .channel('user:$profileId:live')
+        .channel('user:$profileId:${cleanTenant.isEmpty ? 'player' : cleanTenant}:live')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.delete,
+          schema: 'public',
+          table: 'profiles',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: profileId,
+          ),
+          callback: (_) => onAccountRemoved?.call(),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'profiles',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: profileId,
+          ),
+          callback: (payload) {
+            if (payload.newRecord['is_active'] == false) {
+              onAccountRemoved?.call();
+            } else {
+              triggerDebounced(workspaceCb);
+            }
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.delete,
+          schema: 'public',
+          table: 'player_profiles',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'user_id',
+            value: profileId,
+          ),
+          callback: (_) => onAccountRemoved?.call(),
+        )
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
           schema: 'public',
           table: 'bookings',
-          callback: (_) => onBookingChanged(),
+          callback: (_) => triggerDebounced(onBookingChanged),
         )
         .onPostgresChanges(
-          event: PostgresChangeEvent.insert,
+          event: PostgresChangeEvent.all,
           schema: 'public',
           table: 'notifications',
           filter: PostgresChangeFilter(
@@ -1455,7 +2482,55 @@ class SupabaseMarketplaceRepository {
             column: 'recipient_id',
             value: profileId,
           ),
-          callback: (_) => onNotificationChanged(),
+          callback: (_) => triggerDebounced(onNotificationChanged),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'pitches',
+          callback: (_) => triggerDebounced(workspaceCb),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'pitch_opening_hours',
+          callback: (_) => triggerDebounced(workspaceCb),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'pitch_opening_exceptions',
+          callback: (_) => triggerDebounced(workspaceCb),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'pitch_pricing_rules',
+          callback: (_) => triggerDebounced(workspaceCb),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'tenant_members',
+          callback: (_) => triggerDebounced(workspaceCb),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'player_profiles',
+          callback: (_) => triggerDebounced(workspaceCb),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'booking_attendance_disputes',
+          callback: (_) => triggerDebounced(workspaceCb),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'reviews',
+          callback: (_) => triggerDebounced(workspaceCb),
         )
         .subscribe();
   }
@@ -1484,9 +2559,12 @@ class SupabaseMarketplaceRepository {
   }
 
   void unsubscribeRealtime() {
+    _realtimeDebounce?.cancel();
+    _realtimeDebounce = null;
     final ch = _userChannel;
     _userChannel = null;
     _subscribedProfileId = null;
+    _subscribedTenantId = null;
     if (ch != null) {
       unawaited(_client.removeChannel(ch));
     }

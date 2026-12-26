@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../core/auth/clerk_auth_service.dart';
 import '../../core/env/env.dart';
 import '../../core/theme/tokens.dart';
+import '../../data/models.dart';
 import '../../data/seed.dart';
 import '../../state/app_store.dart';
 import '../../widgets/ui.dart';
@@ -628,7 +629,8 @@ class _AuthState extends State<_Auth> {
   @override
   void initState() {
     super.initState();
-    _email = context.read<AppStore>().profile.email;
+    final store = context.read<AppStore>();
+    _email = store.useMockData ? store.profile.email : '';
     final initialErr = context.read<ClerkAuthService>().consumeInitialAuthError();
     if (initialErr != null && initialErr.isNotEmpty) {
       _err = initialErr;
@@ -675,14 +677,29 @@ class _AuthState extends State<_Auth> {
       return;
     }
 
+    final switchingAccount = s.profile.clerkUserId != null &&
+        s.profile.clerkUserId!.isNotEmpty &&
+        s.profile.clerkUserId != user.clerkUserId;
+    if (switchingAccount && !s.useMockData) {
+      s.clearSessionData();
+    }
+
     s.setProfile(
-      s.profile.copyWith(
+      PlayerProfile(
+        id: switchingAccount ? '' : s.profile.id,
         clerkUserId: user.clerkUserId,
         username: user.username ??
             (_username.trim().isNotEmpty ? _username.trim() : null),
-        name: user.displayName ?? s.profile.name,
-        email: user.email ?? s.profile.email,
+        avatarUrl: user.avatarUrl ?? (switchingAccount ? null : s.profile.avatarUrl),
+        name: user.displayName ?? (switchingAccount ? 'Player' : s.profile.name),
+        email: user.email ?? '',
         emailVerified: user.emailVerified,
+        city: switchingAccount ? '' : s.profile.city,
+        position: switchingAccount ? 'Midfielder' : s.profile.position,
+        bio: switchingAccount ? null : s.profile.bio,
+        preferredFormat: switchingAccount ? null : s.profile.preferredFormat,
+        visibility: switchingAccount ? 'public' : s.profile.visibility,
+        locale: s.profile.locale,
       ),
     );
     final needsSetup = _fromSignUp;

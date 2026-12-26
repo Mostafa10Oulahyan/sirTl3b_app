@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
+import '../../core/i18n/app_l10n.dart';
 import '../../core/theme/tokens.dart';
 import '../../core/utils/format.dart';
 import '../../data/models.dart';
@@ -199,9 +201,9 @@ class _DashboardTabState extends State<DashboardTab> {
                 ),
               ),
               const SizedBox(height: 4),
-              const Text(
-                'Today at a glance',
-                style: TextStyle(
+              Text(
+                AppL10n.of(context)('owner.today_glance'),
+                style: const TextStyle(
                   fontSize: 28,
                   fontWeight: FontWeight.w600,
                   letterSpacing: -0.5,
@@ -728,9 +730,15 @@ class _RequestsTabState extends State<RequestsTab> {
                                       PgIconButton(
                                         icon: LucideIcons.bell,
                                         label: 'Notify player',
-                                        onPressed: () => s.toast(
-                                          'Sent push reminder to ${b.customer.name}',
-                                          ToastTone.info,
+                                        onPressed: () => unawaited(
+                                          s.notifyPlayer(
+                                            recipientId: b.customer.id,
+                                            recipientName: b.customer.name,
+                                            title: 'Update from ${s.business.name}',
+                                            body:
+                                                'Regarding your booking request at ${p.name} (${relDay(b.date)} · ${b.time}).',
+                                            bookingId: b.id,
+                                          ),
                                         ),
                                       ),
                                       const SizedBox(width: 8),

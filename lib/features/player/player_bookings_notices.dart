@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
+import '../../core/i18n/app_l10n.dart';
 import '../../core/theme/tokens.dart';
 import '../../core/utils/format.dart';
 import '../../data/models.dart';
@@ -72,9 +73,13 @@ class MyBookingsTab extends StatelessWidget {
       ),
     };
 
+    final l10n = AppL10n.of(context);
     return Screen(
       children: [
-        const PageTitle(eyebrow: 'Your matches', title: 'Bookings'),
+        PageTitle(
+          eyebrow: l10n('bookings.eyebrow'),
+          title: l10n('bookings.title'),
+        ),
         SizedBox(
           height: 36,
           child: ListView(
@@ -88,9 +93,7 @@ class MyBookingsTab extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        t.name[0].toUpperCase() + t.name.substring(1),
-                      ),
+                      Text(l10n('bookings.${t.name}')),
                       const SizedBox(width: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -176,8 +179,8 @@ class _PlayerBookingCard extends StatelessWidget {
                 children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(12),
-                    child: Image.asset(
-                      p.images.first,
+                    child: PitchPhoto(
+                      source: p.images.firstOrNull,
                       width: 72,
                       height: 72,
                       fit: BoxFit.cover,
@@ -216,11 +219,15 @@ class _PlayerBookingCard extends StatelessWidget {
                               color: AppColors.muted,
                             ),
                             const SizedBox(width: 6),
-                            Text(
-                              '${relDay(b.date)} · ${b.time}–${endTime(b.time, b.duration)}',
-                              style: const TextStyle(
-                                fontSize: 13,
-                                color: AppColors.muted,
+                            Expanded(
+                              child: Text(
+                                '${relDay(b.date)} · ${b.time}–${endTime(b.time, b.duration)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  color: AppColors.muted,
+                                ),
                               ),
                             ),
                           ],
@@ -279,16 +286,23 @@ class _PlayerBookingCard extends StatelessWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Row(
-                    children: [
-                      Icon(LucideIcons.star, size: 15, color: AppColors.lime),
-                      SizedBox(width: 8),
-                      Text(
-                        'How was your match?',
-                        style: TextStyle(fontSize: 13, color: AppColors.fg),
-                      ),
-                    ],
+                  const Expanded(
+                    child: Row(
+                      children: [
+                        Icon(LucideIcons.star, size: 15, color: AppColors.lime),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'How was your match?',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 13, color: AppColors.fg),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   PgButton(
                     size: PgButtonSize.sm,
                     onPressed: onReview,
@@ -387,9 +401,13 @@ class _PlayerBookingCard extends StatelessWidget {
                 children: [
                   Icon(LucideIcons.clock, size: 14, color: AppColors.warn),
                   SizedBox(width: 8),
-                  Text(
-                    'Waiting for venue confirmation',
-                    style: TextStyle(fontSize: 13, color: AppColors.warn),
+                  Expanded(
+                    child: Text(
+                      'Waiting for venue confirmation',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, color: AppColors.warn),
+                    ),
                   ),
                 ],
               ),
@@ -400,7 +418,7 @@ class _PlayerBookingCard extends StatelessWidget {
   }
 }
 
-class BookingDetailsScreen extends StatelessWidget {
+class BookingDetailsScreen extends StatefulWidget {
   const BookingDetailsScreen({
     super.key,
     required this.id,
@@ -411,9 +429,39 @@ class BookingDetailsScreen extends StatelessWidget {
   final PlayerCtx ctx;
 
   @override
+  State<BookingDetailsScreen> createState() => _BookingDetailsScreenState();
+}
+
+class _BookingDetailsScreenState extends State<BookingDetailsScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      context.read<AppStore>().loadPassForBooking(widget.id);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final s = context.watch<AppStore>();
-    final b = s.bookings.firstWhere((x) => x.id == id);
+    final b = s.bookings.where((x) => x.id == widget.id).firstOrNull;
+    if (b == null) {
+      return Screen(
+        animate: ScreenAnimation.pushIn,
+        children: [
+          TopBar(title: const Text('Booking details'), onBack: widget.ctx.nav.pop),
+          const Padding(
+            padding: EdgeInsets.all(20),
+            child: EmptyState(
+              icon: LucideIcons.calendarX,
+              title: 'Booking not found',
+              body: 'This booking may have been removed or refreshed.',
+            ),
+          ),
+        ],
+      );
+    }
     final p = s.pitchById(b.pitchId);
     final canCancel = b.status == BookingStatus.pending ||
         b.status == BookingStatus.confirmed;
@@ -424,7 +472,7 @@ class BookingDetailsScreen extends StatelessWidget {
         full: true,
         size: PgButtonSize.lg,
         icon: LucideIcons.star,
-        onPressed: () => ctx.nav.push('review', {'bookingId': b.id}),
+        onPressed: () => widget.ctx.nav.push('review', {'bookingId': b.id}),
         child: const Text('Write a review'),
       );
     } else if (canCancel) {
@@ -453,10 +501,7 @@ class BookingDetailsScreen extends StatelessWidget {
               full: true,
               size: PgButtonSize.lg,
               icon: LucideIcons.navigation,
-              onPressed: () {
-                Clipboard.setData(ClipboardData(text: directionsUrl(p)));
-                s.toast('Maps link copied', ToastTone.info);
-              },
+              onPressed: () => unawaited(openDirections(p, s)),
               child: const Text('Get directions'),
             ),
           ),
@@ -467,7 +512,7 @@ class BookingDetailsScreen extends StatelessWidget {
         full: true,
         size: PgButtonSize.lg,
         icon: LucideIcons.repeat2,
-        onPressed: () => ctx.nav.push('availability', {'id': p.id}),
+        onPressed: () => widget.ctx.nav.push('availability', {'id': p.id}),
         child: const Text('Book again'),
       );
     }
@@ -479,11 +524,19 @@ class BookingDetailsScreen extends StatelessWidget {
         TopBar(
           title: const Text('Booking details'),
           subtitle: b.code,
-          onBack: ctx.nav.pop,
+          onBack: widget.ctx.nav.pop,
           right: PgIconButton(
             icon: LucideIcons.share2,
             label: 'Share',
-            onPressed: () => s.toast('Booking shared with your team'),
+            onPressed: () {
+              final shareText =
+                  'SIR TL3B Match · ${p.name} (${p.format.label})\n'
+                  '${fmtDate(b.date)} · ${b.time}–${endTime(b.time, b.duration)}\n'
+                  'Code: ${b.code} · ${p.address}, ${p.city}\n'
+                  '${directionsUrl(p)}';
+              Clipboard.setData(ClipboardData(text: shareText));
+              s.toast('Booking invite copied to clipboard');
+            },
           ),
         ),
         Padding(
@@ -501,7 +554,10 @@ class BookingDetailsScreen extends StatelessWidget {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          Image.asset(p.images.first, fit: BoxFit.cover),
+                          PitchPhoto(
+                            source: p.images.firstOrNull,
+                            fit: BoxFit.cover,
+                          ),
                           Container(
                             decoration: const BoxDecoration(
                               gradient: LinearGradient(
@@ -545,7 +601,8 @@ class BookingDetailsScreen extends StatelessWidget {
                   ],
                 ),
               ),
-              if (b.status == BookingStatus.confirmed &&
+              if ((b.status == BookingStatus.confirmed ||
+                      b.status == BookingStatus.pending) &&
                   s.passForBooking(b.id) != null) ...[
                 const SizedBox(height: 16),
                 BookingPassCard(booking: b),
@@ -653,10 +710,7 @@ class BookingDetailsScreen extends StatelessWidget {
                     PgIconButton(
                       icon: LucideIcons.navigation,
                       label: 'Venue directions',
-                      onPressed: () => s.toast(
-                        'Directions to ${p.address}, ${p.city}',
-                        ToastTone.info,
-                      ),
+                      onPressed: () => unawaited(openDirections(p, s)),
                     ),
                     if (s.canActorCallBooking(b, Role.player)) ...[
                       const SizedBox(width: 8),
@@ -1031,7 +1085,23 @@ class _WriteReviewScreenState extends State<WriteReviewScreen> {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppStore>();
-    final b = s.bookings.firstWhere((x) => x.id == widget.bookingId);
+    final b = s.bookings.where((x) => x.id == widget.bookingId).firstOrNull;
+    if (b == null) {
+      return Screen(
+        animate: ScreenAnimation.pushIn,
+        children: [
+          TopBar(title: const Text('Write a review'), onBack: widget.ctx.nav.pop),
+          const Padding(
+            padding: EdgeInsets.all(20),
+            child: EmptyState(
+              icon: LucideIcons.star,
+              title: 'Booking not found',
+              body: 'Unable to load booking for review.',
+            ),
+          ),
+        ],
+      );
+    }
     final p = s.pitchById(b.pitchId);
 
     if (_done) {
@@ -1174,8 +1244,8 @@ class _WriteReviewScreenState extends State<WriteReviewScreen> {
                   children: [
                     ClipRRect(
                       borderRadius: BorderRadius.circular(12),
-                      child: Image.asset(
-                        p.images.first,
+                      child: PitchPhoto(
+                        source: p.images.firstOrNull,
                         width: 56,
                         height: 56,
                         fit: BoxFit.cover,
@@ -1350,8 +1420,8 @@ class FavoritesTab extends StatelessWidget {
                                   children: [
                                     ClipRRect(
                                       borderRadius: BorderRadius.circular(12),
-                                      child: Image.asset(
-                                        list[i].images.first,
+                                      child: PitchPhoto(
+                                        source: list[i].images.firstOrNull,
                                         width: 84,
                                         height: 84,
                                         fit: BoxFit.cover,

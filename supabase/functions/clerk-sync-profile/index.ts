@@ -65,14 +65,121 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
+    let action: string | null = null;
     let requestedLocale: string | null = null;
+    let requestedDisplayName: string | null = null;
+    let requestedUsername: string | null = null;
+    let avatarBase64: string | null = null;
+    let avatarMimeType = "image/jpeg";
     try {
-      const body = (await req.json()) as { locale?: string };
+      const body = (await req.json()) as {
+        action?: string;
+        locale?: string;
+        display_name?: string;
+        username?: string;
+        avatar_base64?: string;
+        avatar_mime_type?: string;
+      };
+      if (typeof body?.action === "string" && body.action.trim()) {
+        action = body.action.trim().toLowerCase();
+      }
       if (body?.locale && ["en", "fr", "ar"].includes(body.locale)) {
         requestedLocale = body.locale;
       }
+      if (typeof body?.display_name === "string" && body.display_name.trim()) {
+        requestedDisplayName = body.display_name.trim();
+      }
+      if (typeof body?.username === "string" && body.username.trim()) {
+        requestedUsername = body.username.trim();
+      }
+      if (typeof body?.avatar_base64 === "string" && body.avatar_base64.trim()) {
+        avatarBase64 = body.avatar_base64.trim();
+      }
+      if (typeof body?.avatar_mime_type === "string" && body.avatar_mime_type.trim()) {
+        avatarMimeType = body.avatar_mime_type.trim();
+      }
     } catch {
       // Optional JSON body.
+    }
+
+    // Atomic full-account deletion: removes BOTH Supabase profile and Clerk user.
+    if (action === "delete_account") {
+      const supabase = createClient(supabaseUrl, serviceRoleKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const { data: dbResult, error: dbErr } = await supabase.rpc(
+        "delete_clerk_user",
+        {
+          p_clerk_user_id: verifiedJwt.sub,
+          p_reason: "user_deleted_in_app",
+        },
+      );
+      const clerkResp = await fetch(
+        `https://api.clerk.com/v1/users/${encodeURIComponent(verifiedJwt.sub)}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${clerkSecretKey}` },
+        },
+      ).catch(() => null);
+
+      return new Response(
+        JSON.stringify({
+          ok: !dbErr,
+          supabase: dbResult ?? null,
+          supabase_error: dbErr?.message ?? null,
+          clerk_deleted: Boolean(clerkResp && (clerkResp.ok || clerkResp.status === 404)),
+        }),
+        {
+          status: dbErr ? 500 : 200,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        },
+      );
+    }
+
+    // Optional profile write-back to Clerk Backend API (used by native iOS/Android).
+    if (requestedDisplayName || requestedUsername) {
+      const patch: Record<string, string> = {};
+      if (requestedDisplayName) {
+        const parts = requestedDisplayName.split(/\s+/);
+        patch.first_name = parts[0] ?? requestedDisplayName;
+        patch.last_name = parts.length > 1 ? parts.slice(1).join(" ") : "";
+      }
+      if (requestedUsername) {
+        patch.username = requestedUsername;
+      }
+      await fetch(`https://api.clerk.com/v1/users/${encodeURIComponent(verifiedJwt.sub)}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${clerkSecretKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(patch),
+      }).catch(() => null);
+    }
+
+    if (avatarBase64) {
+      try {
+        const raw = atob(avatarBase64);
+        const bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        const ext = avatarMimeType.includes("png")
+          ? "png"
+          : avatarMimeType.includes("webp")
+          ? "webp"
+          : "jpg";
+        const form = new FormData();
+        form.append("file", new Blob([bytes], { type: avatarMimeType }), `avatar.${ext}`);
+        await fetch(
+          `https://api.clerk.com/v1/users/${encodeURIComponent(verifiedJwt.sub)}/profile_image`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${clerkSecretKey}` },
+            body: form,
+          },
+        );
+      } catch {
+        // Non-fatal: continue syncing Supabase profile.
+      }
     }
 
     const clerkUser = await fetchClerkUser(verifiedJwt.sub, clerkSecretKey);

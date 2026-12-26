@@ -226,8 +226,8 @@ class _NativeMapTilerViewState extends State<_NativeMapTilerView> {
                       fit: BoxFit.fill,
                       gaplessPlayback: true,
                       filterQuality: FilterQuality.medium,
-                      errorBuilder: (_, __, ___) => Container(
-                        color: AppColors.bg2,
+                      errorBuilder: (_, _, _) => Container(
+                        color: AppColors.mapBg,
                       ),
                     ),
                   ),
@@ -276,7 +276,7 @@ class _NativeMapTilerViewState extends State<_NativeMapTilerView> {
               fit: StackFit.expand,
               children: [
                 if (_useLiveTiles)
-                  Container(color: AppColors.bg2)
+                  Container(color: AppColors.mapBg)
                 else
                   const MiniMap(pins: []),
 
@@ -404,7 +404,7 @@ class _NativeMapTilerViewState extends State<_NativeMapTilerView> {
                           '© MapTiler © OpenStreetMap',
                           style: TextStyle(
                             fontSize: 9,
-                            color: AppColors.fgMuted,
+                            color: AppColors.muted,
                           ),
                         ),
                       ),

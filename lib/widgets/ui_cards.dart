@@ -82,8 +82,8 @@ class PitchCard extends StatelessWidget {
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: SizedBox(
-                height: 88,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 88),
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -288,14 +288,19 @@ class PitchCard extends StatelessWidget {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      availWidget() ??
-                          Text(
-                            pitch.surface,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: AppColors.muted,
+                      Flexible(
+                        child: availWidget() ??
+                            Text(
+                              pitch.surface,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppColors.muted,
+                              ),
                             ),
-                          ),
+                      ),
+                      const SizedBox(width: 8),
                       RichText(
                         text: TextSpan(
                           style: const TextStyle(color: AppColors.fg),
@@ -338,6 +343,406 @@ class PitchCard extends StatelessWidget {
       return SizedBox(width: 280, child: card);
     }
     return card;
+  }
+}
+
+/// Elevated floating pitch preview card displayed over the Explore MapTiler map.
+/// Features a circular glowing pitch avatar with format badge, live slot counter,
+/// favorite toggle, dismiss button, and thumb-zone CTA.
+class MapPitchPreviewCard extends StatelessWidget {
+  const MapPitchPreviewCard({
+    super.key,
+    required this.pitch,
+    required this.onOpen,
+    this.slotsLeft,
+    this.onClose,
+  });
+
+  final Pitch pitch;
+  final VoidCallback onOpen;
+  final int? slotsLeft;
+  final VoidCallback? onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = context.watch<AppStore>();
+    final fav = store.favorites.contains(pitch.id);
+    final hasSlots = slotsLeft == null || slotsLeft! > 0;
+    final locationLabel = pitch.area.isNotEmpty && pitch.area != pitch.city
+        ? '${pitch.area}, ${pitch.city}'
+        : pitch.city;
+    final metaLabel = pitch.distance > 0
+        ? '$locationLabel · ${pitch.distance.toStringAsFixed(1)} km'
+        : '$locationLabel · ${pitch.surface}';
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onOpen,
+        borderRadius: BorderRadius.circular(22),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 13),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Color(0xF5151D17),
+                Color(0xF70D120E),
+              ],
+            ),
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(
+              color: AppColors.lime.withValues(alpha: 0.28),
+              width: 1.1,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.55),
+                blurRadius: 24,
+                offset: const Offset(0, 10),
+              ),
+              BoxShadow(
+                color: AppColors.lime.withValues(alpha: 0.08),
+                blurRadius: 16,
+                spreadRadius: 1,
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  // Circular pitch photo with luminous lime ring & overlapping format badge
+                  SizedBox(
+                    width: 72,
+                    height: 76,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      alignment: Alignment.topCenter,
+                      children: [
+                        Container(
+                          width: 68,
+                          height: 68,
+                          padding: const EdgeInsets.all(2.5),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [
+                                AppColors.lime,
+                                AppColors.lime.withValues(alpha: 0.35),
+                                AppColors.forest,
+                              ],
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: AppColors.lime.withValues(alpha: 0.24),
+                                blurRadius: 14,
+                                spreadRadius: 0.5,
+                              ),
+                            ],
+                          ),
+                          child: Container(
+                            padding: const EdgeInsets.all(2),
+                            decoration: const BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: AppColors.ink,
+                            ),
+                            child: ClipOval(
+                              child: PitchPhoto(
+                                source: pitch.images.firstOrNull,
+                                width: 60,
+                                height: 60,
+                                fit: BoxFit.cover,
+                              ),
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          bottom: 0,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.lime,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: AppColors.ink,
+                                width: 1.5,
+                              ),
+                            ),
+                            child: Text(
+                              pitch.format.label,
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.2,
+                                color: AppColors.ink,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                pitch.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.2,
+                                  color: AppColors.fg,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            if (pitch.rating > 0)
+                              Rating(value: pitch.rating)
+                            else
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.lime.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color:
+                                        AppColors.lime.withValues(alpha: 0.35),
+                                  ),
+                                ),
+                                child: const Text(
+                                  'NEW',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.6,
+                                    color: AppColors.lime,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        Row(
+                          children: [
+                            const Icon(
+                              LucideIcons.mapPin,
+                              size: 13,
+                              color: AppColors.lime,
+                            ),
+                            const SizedBox(width: 5),
+                            Expanded(
+                              child: Text(
+                                metaLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: AppColors.muted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            if (slotsLeft != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: (hasSlots
+                                          ? AppColors.lime
+                                          : AppColors.bad)
+                                      .withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 6,
+                                      height: 6,
+                                      decoration: BoxDecoration(
+                                        color: hasSlots
+                                            ? AppColors.lime
+                                            : AppColors.bad,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      hasSlots
+                                          ? '$slotsLeft slots today'
+                                          : 'Fully booked',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: hasSlots
+                                            ? AppColors.lime
+                                            : AppColors.bad,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            const Spacer(),
+                            GestureDetector(
+                              onTap: () => store.toggleFavorite(pitch.id),
+                              behavior: HitTestBehavior.opaque,
+                              child: Container(
+                                width: 32,
+                                height: 32,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: Colors.white.withValues(alpha: 0.06),
+                                  border: Border.all(
+                                    color: fav
+                                        ? AppColors.lime.withValues(alpha: 0.45)
+                                        : AppColors.line,
+                                  ),
+                                ),
+                                alignment: Alignment.center,
+                                child: Icon(
+                                  fav
+                                      ? Icons.favorite_rounded
+                                      : LucideIcons.heart,
+                                  size: 15,
+                                  color: fav ? AppColors.lime : AppColors.muted,
+                                ),
+                              ),
+                            ),
+                            if (onClose != null) ...[
+                              const SizedBox(width: 6),
+                              GestureDetector(
+                                onTap: onClose,
+                                behavior: HitTestBehavior.opaque,
+                                child: Container(
+                                  width: 32,
+                                  height: 32,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: Colors.white.withValues(alpha: 0.06),
+                                    border: Border.all(color: AppColors.line),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: const Icon(
+                                    LucideIcons.x,
+                                    size: 15,
+                                    color: AppColors.muted,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 11),
+              Container(
+                padding: const EdgeInsets.only(top: 10),
+                decoration: BoxDecoration(
+                  border: Border(
+                    top: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.08),
+                    ),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    RichText(
+                      text: TextSpan(
+                        style: const TextStyle(color: AppColors.fg),
+                        children: [
+                          TextSpan(
+                            text: '${pitch.price} DH',
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                          const TextSpan(
+                            text: ' / hour',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.lime,
+                        borderRadius: BorderRadius.circular(999),
+                        boxShadow: [
+                          BoxShadow(
+                            color: AppColors.lime.withValues(alpha: 0.25),
+                            blurRadius: 10,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'Book pitch',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.ink,
+                            ),
+                          ),
+                          SizedBox(width: 5),
+                          Icon(
+                            LucideIcons.arrowRight,
+                            size: 14,
+                            color: AppColors.ink,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 

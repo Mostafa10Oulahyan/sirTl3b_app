@@ -125,6 +125,9 @@ class Pitch {
   final int peakPrice;
   final int weekendPrice;
   final int peakFrom;
+  /// Explicit peak hours (`0..23`) configured by the owner and stored in
+  /// `public.pitch_pricing_rules`. Empty falls back to `hour >= peakFrom`.
+  final List<int> peakHours;
   final double rating;
   final int reviewCount;
   final double distance;
@@ -155,6 +158,19 @@ class Pitch {
     'Kenitra': (34.2610, -6.5802),
   };
 
+  /// True when the pitch operates 24 hours a day (`00:00` to `00:00` / `24:00`).
+  bool get is24Hours =>
+      open == '00:00' && (close == '00:00' || close == '24:00');
+
+  /// Effective set of peak hours (`0..23`) within this pitch's schedule.
+  List<int> get effectivePeakHours {
+    if (peakHours.isNotEmpty) {
+      return [...peakHours]..sort();
+    }
+    if (peakFrom >= 24) return const [];
+    return [for (int h = peakFrom.clamp(0, 23); h < 24; h++) h];
+  }
+
   /// Authoritative latitude from Supabase `pitches.latitude` when available,
   /// otherwise derived smoothly from the pitch's city center + relative offset.
   double get resolvedLat {
@@ -183,6 +199,7 @@ class Pitch {
     required this.peakPrice,
     required this.weekendPrice,
     required this.peakFrom,
+    this.peakHours = const [],
     required this.rating,
     required this.reviewCount,
     required this.distance,
@@ -212,6 +229,7 @@ class Pitch {
     int? peakPrice,
     int? weekendPrice,
     int? peakFrom,
+    List<int>? peakHours,
     double? rating,
     int? reviewCount,
     double? distance,
@@ -240,6 +258,7 @@ class Pitch {
       peakPrice: peakPrice ?? this.peakPrice,
       weekendPrice: weekendPrice ?? this.weekendPrice,
       peakFrom: peakFrom ?? this.peakFrom,
+      peakHours: peakHours ?? this.peakHours,
       rating: rating ?? this.rating,
       reviewCount: reviewCount ?? this.reviewCount,
       distance: distance ?? this.distance,
@@ -449,8 +468,10 @@ Map<PermKey, bool> defaultPermissionsForStaffRole(StaffRole role) =>
 
 class StaffMember {
   final String id;
+  final String? userId;
   final String name;
   final String email;
+  final String? avatarUrl;
   final StaffRole role;
   final StaffStatus status;
   final Map<PermKey, bool> permissions;
@@ -459,8 +480,10 @@ class StaffMember {
 
   const StaffMember({
     required this.id,
+    this.userId,
     required this.name,
     required this.email,
+    this.avatarUrl,
     required this.role,
     required this.status,
     required this.permissions,
@@ -469,8 +492,10 @@ class StaffMember {
   });
 
   StaffMember copyWith({
+    String? userId,
     String? name,
     String? email,
+    String? avatarUrl,
     StaffRole? role,
     StaffStatus? status,
     Map<PermKey, bool>? permissions,
@@ -479,8 +504,10 @@ class StaffMember {
   }) {
     return StaffMember(
       id: id,
+      userId: userId ?? this.userId,
       name: name ?? this.name,
       email: email ?? this.email,
+      avatarUrl: avatarUrl ?? this.avatarUrl,
       role: role ?? this.role,
       status: status ?? this.status,
       permissions: permissions ?? this.permissions,
@@ -691,12 +718,13 @@ class Tenant {
   });
 
   Tenant copyWith({
+    String? name,
     PlanId? plan,
     TenantStatus? status,
   }) {
     return Tenant(
       id: id,
-      name: name,
+      name: name ?? this.name,
       owner: owner,
       email: email,
       city: city,

@@ -156,14 +156,18 @@ class HomeTab extends StatelessWidget {
                             color: AppColors.lime,
                           ),
                           const SizedBox(width: 4),
-                          Text(
-                            s.profile.city.isNotEmpty
-                                ? s.profile.city
-                                : 'Detect location',
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.fg,
+                          Flexible(
+                            child: Text(
+                              s.profile.city.isNotEmpty
+                                  ? s.profile.city
+                                  : 'Detect location',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.fg,
+                              ),
                             ),
                           ),
                           const SizedBox(width: 4),
@@ -272,10 +276,11 @@ class HomeTab extends StatelessWidget {
                     color: AppColors.muted,
                   ),
                   const SizedBox(width: 12),
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      'Search pitches, areas…',
-                      style: TextStyle(fontSize: 15, color: AppColors.muted),
+                      l10n('home.search_hint'),
+                      style:
+                          const TextStyle(fontSize: 15, color: AppColors.muted),
                     ),
                   ),
                   Container(
@@ -309,7 +314,7 @@ class HomeTab extends StatelessWidget {
                 onTap: () => ctx.openExplore(
                   PlayerFilters.defaults().copyWith(time: '21:00'),
                 ),
-                child: const Text('Tonight'),
+                child: Text(l10n('home.tonight')),
               ),
               const SizedBox(width: 8),
               for (final f in formats) ...[
@@ -325,7 +330,7 @@ class HomeTab extends StatelessWidget {
                 onTap: () => ctx.openExplore(
                   PlayerFilters.defaults().copyWith(maxPrice: 200),
                 ),
-                child: const Text('Under 200 DH'),
+                child: Text(l10n('home.under_200')),
               ),
               const SizedBox(width: 8),
               PgChip(
@@ -336,14 +341,14 @@ class HomeTab extends StatelessWidget {
                     sort: PlayerSort.rating,
                   ),
                 ),
-                child: const Text('Top rated'),
+                child: Text(l10n('home.top_rated')),
               ),
             ],
           ),
         ),
         Section(
-          title: 'Your next match',
-          action: next != null ? 'All bookings' : null,
+          title: l10n('home.next_match'),
+          action: next != null ? l10n('home.all_bookings') : null,
           onAction: () => ctx.setTab(PlayerTab.bookings),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -417,37 +422,44 @@ class HomeTab extends StatelessWidget {
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Row(
-                                  children: [
-                                    Icon(
-                                      LucideIcons.banknote,
-                                      size: 15,
-                                      color:
-                                          AppColors.fg.withValues(alpha: 0.8),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      'Pay ${fmtDH(next.price)} at venue',
-                                      style: TextStyle(
-                                        fontSize: 13,
+                                Expanded(
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        LucideIcons.banknote,
+                                        size: 15,
                                         color:
                                             AppColors.fg.withValues(alpha: 0.8),
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          'Pay ${fmtDH(next.price)} at venue',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            color: AppColors.fg
+                                                .withValues(alpha: 0.8),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                                const Row(
+                                const SizedBox(width: 8),
+                                Row(
                                   children: [
                                     Text(
-                                      'Details',
-                                      style: TextStyle(
+                                      l10n('home.details'),
+                                      style: const TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w500,
                                         color: AppColors.lime,
                                       ),
                                     ),
-                                    SizedBox(width: 4),
-                                    Icon(
+                                    const SizedBox(width: 4),
+                                    const Icon(
                                       LucideIcons.chevronRight,
                                       size: 15,
                                       color: AppColors.lime,
@@ -480,21 +492,21 @@ class HomeTab extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(width: 12),
-                        const Expanded(
+                        Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'No upcoming matches',
-                                style: TextStyle(
+                                l10n('home.no_upcoming'),
+                                style: const TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w600,
                                   color: AppColors.fg,
                                 ),
                               ),
                               Text(
-                                'Book a pitch for this week.',
-                                style: TextStyle(
+                                l10n('home.book_week'),
+                                style: const TextStyle(
                                   fontSize: 12,
                                   color: AppColors.muted,
                                 ),
@@ -505,7 +517,7 @@ class HomeTab extends StatelessWidget {
                         PgButton(
                           size: PgButtonSize.sm,
                           onPressed: () => ctx.openExplore(null),
-                          child: const Text('Book'),
+                          child: Text(l10n('home.book')),
                         ),
                       ],
                     ),
@@ -513,8 +525,8 @@ class HomeTab extends StatelessWidget {
           ),
         ),
         Section(
-          title: 'Featured pitches',
-          action: 'See all',
+          title: l10n('home.featured_pitches'),
+          action: l10n('home.see_all'),
           onAction: () => ctx.openExplore(
             PlayerFilters.defaults().copyWith(sort: PlayerSort.rating),
           ),
@@ -533,30 +545,32 @@ class HomeTab extends StatelessWidget {
                     ),
                   ),
                 )
-              : SizedBox(
-                  height: 282,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    itemCount: featuredTop.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 12),
-                    itemBuilder: (_, i) {
-                      final p = featuredTop[i];
-                      return PitchCard(
-                        variant: PitchCardVariant.feature,
-                        pitch: p,
-                        slotsLeft: s.availableCount(p.id),
-                        onOpen: () => ctx.nav.push('pitch', {'id': p.id}),
-                      );
-                    },
+              : SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (int i = 0; i < featuredTop.length; i++) ...[
+                        PitchCard(
+                          variant: PitchCardVariant.feature,
+                          pitch: featuredTop[i],
+                          slotsLeft: s.availableCount(featuredTop[i].id),
+                          onOpen: () => ctx.nav
+                              .push('pitch', {'id': featuredTop[i].id}),
+                        ),
+                        if (i < featuredTop.length - 1)
+                          const SizedBox(width: 12),
+                      ],
+                    ],
                   ),
                 ),
         ),
         Section(
           title: s.profile.city.isNotEmpty
-              ? 'Nearby in ${s.profile.city}'
-              : 'Nearby pitches',
-          action: 'Map',
+              ? '${l10n('home.nearby_in')} ${s.profile.city}'
+              : l10n('home.nearby_pitches'),
+          action: l10n('home.map'),
           onAction: () => ctx.openExplore(
             PlayerFilters.defaults().copyWith(city: s.profile.city),
           ),
@@ -591,7 +605,7 @@ class HomeTab extends StatelessWidget {
           ),
         ),
         Section(
-          title: 'Popular locations',
+          title: l10n('home.popular_locations'),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             child: GridView.count(
@@ -709,21 +723,21 @@ class HomeTab extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 12),
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Own a football pitch?',
-                        style: TextStyle(
+                        l10n('home.own_pitch'),
+                        style: const TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
                           color: AppColors.fg,
                         ),
                       ),
                       Text(
-                        'Switch to your Owner workspace — same account.',
-                        style: TextStyle(
+                        l10n('home.own_pitch_sub'),
+                        style: const TextStyle(
                           fontSize: 12,
                           color: AppColors.muted,
                         ),
@@ -924,7 +938,7 @@ class _ExploreTabState extends State<ExploreTab> {
       children: [
         PageTitle(
           eyebrow: '${results.length} pitches · ${relDay(f.date)}',
-          title: 'Explore',
+          title: AppL10n.of(context)('explore.title'),
           right: SizedBox(
             width: 130,
             child: Segmented<String>(
@@ -950,7 +964,7 @@ class _ExploreTabState extends State<ExploreTab> {
               Expanded(
                 child: Field(
                   icon: LucideIcons.search,
-                  placeholder: 'Pitch, area or city',
+                  placeholder: AppL10n.of(context)('explore.search_placeholder'),
                   value: f.q,
                   onChanged: (v) => widget.setFilters(f.copyWith(q: v)),
                 ),
@@ -1195,20 +1209,44 @@ class _ExploreTabState extends State<ExploreTab> {
                       top: 12,
                       child: Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
+                          horizontal: 12,
+                          vertical: 7,
                         ),
                         decoration: BoxDecoration(
-                          color: AppColors.ink.withValues(alpha: 0.85),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          '${results.length} pitches in view',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            color: AppColors.fg,
+                          color: AppColors.ink.withValues(alpha: 0.90),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: AppColors.lime.withValues(alpha: 0.28),
                           ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.35),
+                              blurRadius: 10,
+                              offset: const Offset(0, 3),
+                            ),
+                          ],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: const BoxDecoration(
+                                color: AppColors.lime,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Text(
+                              '${results.length} ${results.length == 1 ? 'pitch' : 'pitches'} in view',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.fg,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -1218,60 +1256,85 @@ class _ExploreTabState extends State<ExploreTab> {
                       child: GestureDetector(
                         onTap: () => _mapController.requestUserLocation(),
                         child: Container(
-                          width: 40,
-                          height: 40,
+                          width: 44,
+                          height: 44,
                           decoration: BoxDecoration(
-                            color: AppColors.ink.withValues(alpha: 0.85),
-                            borderRadius: BorderRadius.circular(12),
+                            color: AppColors.ink.withValues(alpha: 0.90),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: AppColors.lime.withValues(alpha: 0.28),
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.35),
+                                blurRadius: 10,
+                                offset: const Offset(0, 3),
+                              ),
+                            ],
                           ),
                           alignment: Alignment.center,
                           child: const Icon(
                             LucideIcons.navigation,
-                            size: 17,
+                            size: 18,
                             color: AppColors.lime,
                           ),
                         ),
                       ),
                     ),
-                    if (sel != null)
-                      Positioned(
-                        left: 12,
-                        right: 12,
-                        bottom: 12,
-                        child: PitchCard(
-                          variant: PitchCardVariant.row,
-                          pitch: sel,
-                          slotsLeft: s.availableCount(sel.id, f.date),
-                          onOpen: () =>
-                              widget.ctx.nav.push('pitch', {'id': sel!.id}),
-                        ),
-                      )
-                    else
-                      Positioned(
-                        left: 16,
-                        right: 16,
-                        bottom: 16,
-                        child: Center(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppColors.ink.withValues(alpha: 0.82),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: const Text(
-                              'Tap a price marker to preview a pitch',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: AppColors.muted,
-                              ),
-                            ),
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: 12,
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        transitionBuilder: (child, anim) => FadeTransition(
+                          opacity: anim,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0, 0.14),
+                              end: Offset.zero,
+                            ).animate(anim),
+                            child: child,
                           ),
                         ),
+                        child: sel != null
+                            ? MapPitchPreviewCard(
+                                key: ValueKey(sel.id),
+                                pitch: sel,
+                                slotsLeft: s.availableCount(sel.id, f.date),
+                                onOpen: () => widget.ctx.nav
+                                    .push('pitch', {'id': sel!.id}),
+                                onClose: () =>
+                                    setState(() => _selectedId = null),
+                              )
+                            : Center(
+                                key: const ValueKey('map-hint'),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        AppColors.ink.withValues(alpha: 0.88),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: AppColors.line),
+                                  ),
+                                  child: const Text(
+                                    'Tap a price marker to preview a pitch',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      color: AppColors.muted,
+                                    ),
+                                  ),
+                                ),
+                              ),
                       ),
+                    ),
                   ],
                 ),
               ),

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
 
+import 'package:clerk_auth/clerk_auth.dart' as clerk;
 import 'package:flutter/foundation.dart';
 
 import 'clerk_auth_service.dart';
@@ -51,6 +52,25 @@ external String _jsClerkGetUserState();
 @JS('sirtl3bClerk.consumeOAuthRedirectState')
 external String _jsClerkConsumeOAuthRedirectState();
 
+@JS('sirtl3bClerk.updateProfile')
+external JSPromise<JSString> _jsClerkUpdateProfile(
+  String firstName,
+  String lastName,
+  String username,
+);
+
+@JS('sirtl3bClerk.updateProfileImage')
+external JSPromise<JSString> _jsClerkUpdateProfileImage(
+  String base64Data,
+  String mimeType,
+);
+
+@JS('sirtl3bClerk.verifySessionAlive')
+external JSPromise<JSString> _jsClerkVerifySessionAlive();
+
+@JS('sirtl3bClerk.deleteAccount')
+external JSPromise<JSString> _jsClerkDeleteAccount();
+
 @JS('sirtl3bClerk.signOut')
 external JSPromise<JSString> _jsClerkSignOut();
 
@@ -69,6 +89,18 @@ ClerkAuthBackend createPlatformLiveClerkBackend({
   );
 }
 
+Future<void> uploadNativeClerkAvatarFile(
+  clerk.Auth auth,
+  Uint8List bytes,
+  String mimeType,
+) async {
+  // Handled directly via `window.sirtl3bClerk.updateProfileImage` on Web.
+}
+
+Future<void> clearNativeClerkCacheFiles() async {
+  // Browser cookies and storage are cleared inside `clerk_bridge.js`.
+}
+
 class WebClerkJsBackend implements ClerkAuthBackend {
   WebClerkJsBackend({
     required this.publishableKey,
@@ -80,6 +112,7 @@ class WebClerkJsBackend implements ClerkAuthBackend {
   ClerkAuthUser? _cachedUser;
   VoidCallback? _stateListener;
   bool _returnedFromOAuthRedirect = false;
+  bool _signingOut = false;
   String? _initialAuthError;
 
   @override
@@ -185,6 +218,7 @@ class WebClerkJsBackend implements ClerkAuthBackend {
   }
 
   void _onJsStatePush(JSString rawJson) {
+    if (_signingOut) return;
     try {
       final prevId = _cachedUser?.clerkUserId;
       final prevVerified = _cachedUser?.emailVerified;
@@ -398,13 +432,92 @@ class WebClerkJsBackend implements ClerkAuthBackend {
   }
 
   @override
+  Future<void> updateUserProfile({
+    String? displayName,
+    String? username,
+  }) async {
+    final parts = (displayName ?? '').trim().split(RegExp(r'\s+'));
+    final firstName =
+        parts.isNotEmpty && parts.first.isNotEmpty ? parts.first : '';
+    final lastName = parts.length > 1 ? parts.sublist(1).join(' ') : '';
+    final raw = (await _jsClerkUpdateProfile(
+      firstName,
+      lastName,
+      username?.trim() ?? '',
+    ).toDart)
+        .toDart;
+    final state = jsonDecode(raw) as Map<String, dynamic>;
+    if (state['ok'] == true) {
+      _updateCachedFromState(state);
+    } else {
+      throw _mapError(state);
+    }
+  }
+
+  @override
+  Future<void> updateUserAvatar({
+    required Uint8List bytes,
+    String mimeType = 'image/jpeg',
+  }) async {
+    if (bytes.isEmpty) return;
+    final raw = (await _jsClerkUpdateProfileImage(
+      base64Encode(bytes),
+      mimeType,
+    ).toDart)
+        .toDart;
+    final state = jsonDecode(raw) as Map<String, dynamic>;
+    if (state['ok'] == true) {
+      _updateCachedFromState(state);
+    } else {
+      throw _mapError(state);
+    }
+  }
+
+  @override
+  Future<bool> verifySessionAlive() async {
+    try {
+      final raw = (await _jsClerkVerifySessionAlive().toDart).toDart;
+      final state = jsonDecode(raw) as Map<String, dynamic>;
+      if (state['alive'] == false) {
+        _cachedUser = null;
+        return false;
+      }
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  @override
+  Future<void> deleteAccount() async {
+    _signingOut = true;
+    _cachedUser = null;
+    _returnedFromOAuthRedirect = false;
+    _initialAuthError = null;
+    try {
+      await _jsClerkDeleteAccount().toDart;
+    } finally {
+      _cachedUser = null;
+      _returnedFromOAuthRedirect = false;
+      _initialAuthError = null;
+      _signingOut = false;
+      _jsClerkGetUserState();
+    }
+  }
+
+  @override
   Future<void> signOut() async {
+    _signingOut = true;
+    _cachedUser = null;
+    _returnedFromOAuthRedirect = false;
+    _initialAuthError = null;
     try {
       await _jsClerkSignOut().toDart;
     } finally {
       _cachedUser = null;
       _returnedFromOAuthRedirect = false;
       _initialAuthError = null;
+      _signingOut = false;
       _jsClerkGetUserState();
     }
   }

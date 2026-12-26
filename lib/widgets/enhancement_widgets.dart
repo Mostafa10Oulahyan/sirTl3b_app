@@ -205,10 +205,14 @@ class _BookingPassCardState extends State<BookingPassCard> {
                       ),
                     ),
                     Text(
-                      'Opens ${Env.checkinOpenMinutesBefore}m before kick-off · single-use',
-                      style: const TextStyle(
+                      widget.booking.status == BookingStatus.pending
+                          ? 'Pending venue confirmation · ready to scan once confirmed'
+                          : 'Opens ${Env.checkinOpenMinutesBefore}m before kick-off · single-use',
+                      style: TextStyle(
                         fontSize: 12,
-                        color: AppColors.muted,
+                        color: widget.booking.status == BookingStatus.pending
+                            ? AppColors.warn
+                            : AppColors.muted,
                       ),
                     ),
                   ],
@@ -267,28 +271,32 @@ class _BookingPassCardState extends State<BookingPassCard> {
                   size: 16,
                   color: AppColors.lime,
                 ),
-                const SizedBox(width: 10),
-                const Text(
-                  'CHECK-IN PIN',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 1.1,
-                    color: AppColors.muted,
+                const SizedBox(width: 8),
+                const Flexible(
+                  child: Text(
+                    'CHECK-IN PIN',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 1.0,
+                      color: AppColors.muted,
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 Text(
                   _showPin ? visiblePin : maskedPin,
                   style: const TextStyle(
                     fontFamily: 'monospace',
-                    fontSize: 18,
+                    fontSize: 17,
                     fontWeight: FontWeight.w700,
-                    letterSpacing: 2,
+                    letterSpacing: 1.5,
                     color: AppColors.lime,
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 GestureDetector(
                   onTap: () => setState(() => _showPin = !_showPin),
                   child: Container(
@@ -417,6 +425,7 @@ class _QrPinScannerSheetBody extends StatefulWidget {
 class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
   String _qrToken = '';
   String _pin = '';
+  bool _verifying = false;
   QrPinVerifyOutcome? _outcome;
 
   @override
@@ -425,8 +434,9 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
     if (widget.preselectedBookingId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        final pass =
-            context.read<AppStore>().passForBooking(widget.preselectedBookingId!);
+        final store = context.read<AppStore>();
+        if (!store.useMockData) return;
+        final pass = store.passForBooking(widget.preselectedBookingId!);
         if (pass != null) {
           setState(() => _qrToken = pass.qrToken);
         }
@@ -553,7 +563,9 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
                         child: Text(
                           matchedVenuePass != null
                               ? 'QR token captured · enter player’s 4-digit PIN'
-                              : 'Point camera at player QR or tap a live booking below to simulate scan',
+                              : s.useMockData
+                                  ? 'Point camera at player QR or tap a live booking below to simulate scan'
+                                  : 'Scan or paste the player’s Arrival QR token (from their Booking details) and ask them for their 4-digit PIN.',
                           style: TextStyle(
                             fontSize: 12,
                             color: matchedVenuePass != null
@@ -564,7 +576,8 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
                       ),
                     ],
                   ),
-                  if (venuePasses.isNotEmpty || crossTenantPass != null) ...[
+                  if (s.useMockData &&
+                      (venuePasses.isNotEmpty || crossTenantPass != null)) ...[
                     const SizedBox(height: 12),
                     Wrap(
                       spacing: 8,
@@ -744,22 +757,33 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
               full: true,
               size: PgButtonSize.lg,
               icon: LucideIcons.shieldCheck,
-              onPressed: (_qrToken.trim().isEmpty || _pin.trim().length < 4)
+              loading: _verifying,
+              onPressed: (_verifying ||
+                      _qrToken.trim().isEmpty ||
+                      _pin.trim().length < 4)
                   ? null
-                  : () {
-                      final res = s.verifyBookingQrPin(
-                        qrToken: _qrToken,
-                        pin: _pin,
-                        actor: widget.actor,
-                      );
-                      setState(() => _outcome = res);
-                      if (res.isVerified && res.booking != null) {
-                        final bid = res.booking!.id;
-                        Navigator.of(context).pop();
-                        widget.onVerifiedBooking?.call(bid);
+                  : () async {
+                      setState(() => _verifying = true);
+                      try {
+                        final res = await s.verifyBookingQrPinLive(
+                          qrToken: _qrToken,
+                          pin: _pin,
+                          actor: widget.actor,
+                        );
+                        if (!mounted) return;
+                        setState(() => _outcome = res);
+                        if (res.isVerified && res.booking != null) {
+                          final bid = res.booking!.id;
+                          if (context.mounted) Navigator.of(context).pop();
+                          widget.onVerifiedBooking?.call(bid);
+                        }
+                      } finally {
+                        if (mounted) setState(() => _verifying = false);
                       }
                     },
-              child: const Text('Verify QR + PIN & check in'),
+              child: Text(
+                _verifying ? 'Verifying…' : 'Verify QR + PIN & check in',
+              ),
             ),
           ],
         ),

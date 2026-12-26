@@ -39,9 +39,118 @@
   let _frontendDomain = null;
   let _initPromise = null;
   let _inflightMutation = false;
+  let _suppressNotifications = false;
+  let _needsFreshDevBrowser = false;
   let _dartListener = null;
   let _clerkUnsubscribe = null;
   let _lastOAuthError = null;
+  const _COOKIE_GUARD_NAME = 'sirtl3b_cookie_guard';
+  const _SIGNED_IN_MARKER = 'sirtl3b_was_signed_in';
+
+  function hasCookie(name) {
+    try {
+      return document.cookie
+        .split(';')
+        .some((c) => c.trim().startsWith(name + '='));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function setCookieGuard() {
+    try {
+      document.cookie =
+        _COOKIE_GUARD_NAME + '=1; path=/; SameSite=Lax; max-age=2592000';
+      window.localStorage.setItem(_SIGNED_IN_MARKER, '1');
+    } catch (_) {}
+  }
+
+  function expireCookieEverywhere(name) {
+    if (!name) return;
+    const past = 'expires=Thu, 01 Jan 1970 00:00:00 GMT; max-age=0';
+    const host = window.location.hostname || '';
+    const pathname = window.location.pathname || '/';
+    const paths = new Set(['/', pathname]);
+    const parts = host.split('.').filter(Boolean);
+    const domains = new Set(['', host]);
+    if (parts.length >= 2) {
+      domains.add('.' + host);
+      for (let i = 1; i < parts.length - 1; i++) {
+        const suffix = parts.slice(i).join('.');
+        domains.add(suffix);
+        domains.add('.' + suffix);
+      }
+    }
+    for (const p of paths) {
+      for (const d of domains) {
+        const domainPart = d ? '; domain=' + d : '';
+        document.cookie = name + '=; ' + past + '; path=' + p + domainPart;
+        document.cookie =
+          name + '=; ' + past + '; path=' + p + domainPart + '; SameSite=Lax';
+      }
+    }
+  }
+
+  function clearAllSiteCookiesAndStorage() {
+    try {
+      const cookies = (document.cookie || '').split(';');
+      for (const raw of cookies) {
+        const eq = raw.indexOf('=');
+        const name = (eq > -1 ? raw.slice(0, eq) : raw).trim();
+        if (!name) continue;
+        expireCookieEverywhere(name);
+      }
+      // Explicitly expire known Clerk & app session cookie names even if
+      // scoped to a subpath or subdomain.
+      [
+        _COOKIE_GUARD_NAME,
+        '__session',
+        '__client',
+        '__client_uat',
+        '__clerk_db_jwt',
+        '__refresh',
+      ].forEach(expireCookieEverywhere);
+    } catch (_) {}
+    try {
+      for (const store of [window.localStorage, window.sessionStorage]) {
+        if (!store) continue;
+        const keys = [];
+        for (let i = 0; i < store.length; i++) {
+          const k = store.key(i);
+          if (!k) continue;
+          const low = k.toLowerCase();
+          if (
+            low.includes('clerk') ||
+            k === _SIGNED_IN_MARKER ||
+            k.startsWith('__clerk') ||
+            k.startsWith('flutter.clerk_sdk_') ||
+            (low.startsWith('sb-') && low.includes('auth-token'))
+          ) {
+            keys.push(k);
+          }
+        }
+        keys.forEach((k) => store.removeItem(k));
+      }
+    } catch (_) {}
+  }
+
+  // Detect BEFORE Clerk loads whether the user manually cleared browser cookies
+  // while previously signed in. If so, we must explicitly sign out the remote
+  // Clerk dev session (`*.clerk.accounts.dev`) instead of letting Clerk's dev
+  // handshake silently log the old account back in!
+  const _cookiesWereCleared = (() => {
+    try {
+      if (_hadOAuthRedirect) return false;
+      const wasSignedIn = window.localStorage.getItem(_SIGNED_IN_MARKER) === '1';
+      return wasSignedIn && !hasCookie(_COOKIE_GUARD_NAME);
+    } catch (_) {
+      return false;
+    }
+  })();
+
+  if (_cookiesWereCleared) {
+    clearAllSiteCookiesAndStorage();
+  }
 
   function cleanCallbackUrl() {
     try {
@@ -216,6 +325,7 @@
   }
 
   function notifyDart(clerk) {
+    if (_suppressNotifications) return;
     if (typeof _dartListener === 'function') {
       try {
         _dartListener(serializeState(clerk));
@@ -501,6 +611,19 @@
       }
 
       await completePendingOAuthIfNeeded(clerk);
+
+      // If cookies were manually cleared by the user before reload (and we're
+      // not completing an OAuth callback), destroy any Clerk session restored
+      // via `*.clerk.accounts.dev` handshake so the old account NEVER returns.
+      if (_cookiesWereCleared && !_hadOAuthRedirect && (clerk.user || clerk.session)) {
+        try {
+          await clerk.signOut(() => {});
+        } catch (_) {}
+        clearAllSiteCookiesAndStorage();
+      } else if (clerk.user && clerk.session) {
+        setCookieGuard();
+      }
+
       return clerk;
     })().catch((err) => {
       // Allow retry if network failed during initial load.
@@ -527,6 +650,96 @@
     }
   }
 
+  function isSessionExistsError(err) {
+    const formatted = formatClerkError(err);
+    const code = (formatted.code || '').toLowerCase();
+    const msg = (formatted.message || '').toLowerCase();
+    return (
+      code.includes('session_exists') ||
+      msg.includes('already signed in') ||
+      msg.includes('single session')
+    );
+  }
+
+  async function ensureFreshDevBrowser(clerk) {
+    if (!_needsFreshDevBrowser || !_frontendDomain) return;
+    try {
+      const isDev =
+        _frontendDomain.endsWith('.accounts.dev') ||
+        _frontendDomain.includes('.clerk.accounts.dev');
+      if (isDev && !hasCookie('__clerk_db_jwt')) {
+        const resp = await fetch('https://' + _frontendDomain + '/v1/dev_browser', {
+          method: 'POST',
+          credentials: 'omit',
+        });
+        if (resp.ok) {
+          const data = await resp.json().catch(() => null);
+          const tok = data && data.token ? String(data.token).trim() : '';
+          if (tok) {
+            document.cookie =
+              '__clerk_db_jwt=' + tok + '; path=/; SameSite=Lax; max-age=31536000';
+            try {
+              window.localStorage.setItem('__clerk_db_jwt', tok);
+            } catch (_) {}
+            if (clerk && clerk.client && typeof clerk.client.reload === 'function') {
+              await clerk.client.reload().catch(() => {});
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    _needsFreshDevBrowser = false;
+  }
+
+  async function revokeAllClerkSessions(clerk) {
+    if (!clerk || !clerk.loaded) return;
+    // Call `clerk.signOut(() => {})` FIRST (no sessionId) so Clerk sends
+    // `DELETE /v1/client` to revoke all sessions and expire its `__client` cookie.
+    try {
+      await clerk.signOut(() => {});
+    } catch (_) {}
+    if (
+      clerk.client &&
+      Array.isArray(clerk.client.sessions) &&
+      clerk.client.sessions.length > 0
+    ) {
+      for (const s of [...clerk.client.sessions]) {
+        try {
+          await clerk.signOut(() => {}, { sessionId: s.id });
+        } catch (_) {}
+      }
+    }
+    if (clerk.client && typeof clerk.client.destroy === 'function') {
+      try {
+        await clerk.client.destroy();
+      } catch (_) {}
+    }
+  }
+
+  async function clearExistingSessionIfNeeded(clerk) {
+    const hasActive = Boolean(
+      clerk &&
+        (clerk.session ||
+          clerk.user ||
+          (clerk.client &&
+            Array.isArray(clerk.client.sessions) &&
+            clerk.client.sessions.length > 0))
+    );
+    if (!hasActive) {
+      await ensureFreshDevBrowser(clerk);
+      return;
+    }
+    _suppressNotifications = true;
+    try {
+      await revokeAllClerkSessions(clerk);
+      clearAllSiteCookiesAndStorage();
+      _needsFreshDevBrowser = true;
+      await ensureFreshDevBrowser(clerk);
+    } finally {
+      _suppressNotifications = false;
+    }
+  }
+
   window.sirtl3bClerk = {
     registerListener(cb) {
       _dartListener = cb;
@@ -549,6 +762,7 @@
           const clerk = await ensureLoaded();
           ensureCaptchaContainer();
           await waitForClerkProtect(clerk, 2500);
+          await clearExistingSessionIfNeeded(clerk);
 
           const payload = {
             emailAddress: email,
@@ -570,11 +784,24 @@
             payload.username = username;
           }
 
-          let signUp = await clerk.client.signUp.create(payload);
+          let signUp;
+          try {
+            signUp = await clerk.client.signUp.create(payload);
+          } catch (err) {
+            if (isSessionExistsError(err)) {
+              try {
+                await clerk.signOut();
+              } catch (_) {}
+              signUp = await clerk.client.signUp.create(payload);
+            } else {
+              throw err;
+            }
+          }
           signUp = await maybeResolveProtectCheck(clerk, signUp);
 
           if (signUp.status === 'complete' && signUp.createdSessionId) {
             await clerk.setActive({ session: signUp.createdSessionId });
+            setCookieGuard();
             return serializeState(clerk);
           }
 
@@ -596,15 +823,32 @@
         try {
           const clerk = await ensureLoaded();
           await waitForClerkProtect(clerk, 1500);
+          await clearExistingSessionIfNeeded(clerk);
 
-          let res = await clerk.client.signIn.create({
-            identifier: email,
-            password: password,
-          });
+          let res;
+          try {
+            res = await clerk.client.signIn.create({
+              identifier: email,
+              password: password,
+            });
+          } catch (err) {
+            if (isSessionExistsError(err)) {
+              try {
+                await clerk.signOut();
+              } catch (_) {}
+              res = await clerk.client.signIn.create({
+                identifier: email,
+                password: password,
+              });
+            } else {
+              throw err;
+            }
+          }
           res = await maybeResolveProtectCheck(clerk, res);
 
           if (res.status === 'complete' && res.createdSessionId) {
             await clerk.setActive({ session: res.createdSessionId });
+            setCookieGuard();
             return serializeState(clerk);
           }
 
@@ -698,6 +942,7 @@
             res = await maybeResolveProtectCheck(clerk, res);
             if (res.status === 'complete' && res.createdSessionId) {
               await clerk.setActive({ session: res.createdSessionId });
+              setCookieGuard();
             }
             return serializeState(clerk);
           }
@@ -713,6 +958,7 @@
             res = await maybeResolveProtectCheck(clerk, res);
             if (res.status === 'complete' && res.createdSessionId) {
               await clerk.setActive({ session: res.createdSessionId });
+              setCookieGuard();
             }
             return serializeState(clerk);
           }
@@ -762,6 +1008,7 @@
 
           if (res.status === 'complete' && res.createdSessionId) {
             await clerk.setActive({ session: res.createdSessionId });
+            setCookieGuard();
             return serializeState(clerk);
           }
 
@@ -790,16 +1037,67 @@
         try {
           const clerk = await ensureLoaded();
           await waitForClerkProtect(clerk, 1500);
+          await clearExistingSessionIfNeeded(clerk);
           _lastOAuthError = null;
 
           const base = (redirectUrl || window.location.origin + '/').split('?')[0];
           const callbackUrl = base + '?clerk_oauth_callback=1';
 
-          await clerk.client.signIn.authenticateWithRedirect({
-            strategy: 'oauth_google',
-            redirectUrl: callbackUrl,
-            redirectUrlComplete: base,
-          });
+          const startGoogleRedirect = async () => {
+            // Create the OAuth SignIn directly so we can guarantee Google's
+            // `prompt=select_account` query parameter is present even when
+            // browser cookies remember a previous Google account.
+            let res = null;
+            try {
+              res = await clerk.client.signIn.create({
+                strategy: 'oauth_google',
+                redirectUrl: callbackUrl,
+                actionCompleteRedirectUrl: base,
+                oidcPrompt: 'select_account',
+              });
+            } catch (createErr) {
+              if (isSessionExistsError(createErr)) {
+                throw createErr;
+              }
+              res = null;
+            }
+
+            const extUrl =
+              res &&
+              res.firstFactorVerification &&
+              res.firstFactorVerification.externalVerificationRedirectUrl;
+            if (extUrl) {
+              try {
+                const parsed = new URL(extUrl);
+                if (parsed.hostname.toLowerCase().includes('google.com')) {
+                  parsed.searchParams.set('prompt', 'select_account');
+                }
+                window.location.assign(parsed.toString());
+                return;
+              } catch (_) {
+                window.location.assign(extUrl);
+                return;
+              }
+            }
+
+            await clerk.client.signIn.authenticateWithRedirect({
+              strategy: 'oauth_google',
+              redirectUrl: callbackUrl,
+              redirectUrlComplete: base,
+              oidcPrompt: 'select_account',
+            });
+          };
+
+          try {
+            await startGoogleRedirect();
+          } catch (err) {
+            if (isSessionExistsError(err)) {
+              await clearExistingSessionIfNeeded(clerk);
+              await startGoogleRedirect();
+            } else {
+              throw err;
+            }
+          }
           return JSON.stringify({ ok: true, redirecting: true });
         } catch (err) {
           return JSON.stringify(formatClerkError(err));
@@ -832,18 +1130,174 @@
       return payload;
     },
 
-    async signOut() {
-      return withMutationLock(async () => {
+    async updateProfile(firstName, lastName, username) {
+      try {
+        const clerk = window.Clerk || (await ensureLoaded());
+        if (!clerk || !clerk.user) {
+          return JSON.stringify({ ok: false, code: 'not_signed_in', message: 'No active Clerk user.' });
+        }
+        const patch = {};
+        if (typeof firstName === 'string' && firstName.trim()) {
+          patch.firstName = firstName.trim();
+        }
+        if (typeof lastName === 'string') {
+          patch.lastName = lastName.trim();
+        }
+        const usernameEnabled = Boolean(
+          clerk.__unstable__environment &&
+            clerk.__unstable__environment.userSettings &&
+            clerk.__unstable__environment.userSettings.attributes &&
+            clerk.__unstable__environment.userSettings.attributes.username &&
+            clerk.__unstable__environment.userSettings.attributes.username.enabled
+        );
+        if (usernameEnabled && typeof username === 'string' && username.trim()) {
+          patch.username = username.trim();
+        }
+        if (Object.keys(patch).length > 0) {
+          try {
+            await clerk.user.update(patch);
+          } catch (firstErr) {
+            // Fallback: retry with firstName only if Clerk rejects lastName/username.
+            if (patch.firstName) {
+              await clerk.user.update({ firstName: patch.firstName });
+            } else {
+              throw firstErr;
+            }
+          }
+          if (typeof clerk.user.reload === 'function') {
+            await clerk.user.reload();
+          }
+          if (clerk.session && typeof clerk.session.getToken === 'function') {
+            await clerk.session.getToken({ skipCache: true }).catch(() => null);
+          }
+        }
+        return serializeState(clerk);
+      } catch (err) {
+        const formatted = formatClerkError(err);
+        console.warn('[SIRTL3B Clerk] updateProfile failed:', formatted);
+        return JSON.stringify(formatted);
+      }
+    },
+
+    async updateProfileImage(base64Data, mimeType) {
+      try {
+        const clerk = window.Clerk || (await ensureLoaded());
+        if (!clerk || !clerk.user) {
+          return JSON.stringify({ ok: false, code: 'not_signed_in', message: 'No active Clerk user.' });
+        }
+        const bin = atob(base64Data);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) {
+          arr[i] = bin.charCodeAt(i);
+        }
+        const type = mimeType || 'image/jpeg';
+        const ext = type.includes('png') ? 'png' : type.includes('webp') ? 'webp' : 'jpg';
+        const file = new File([arr], 'avatar.' + ext, { type });
+        await clerk.user.setProfileImage({ file });
+        if (typeof clerk.user.reload === 'function') {
+          await clerk.user.reload();
+        }
+        if (clerk.session && typeof clerk.session.getToken === 'function') {
+          await clerk.session.getToken({ skipCache: true }).catch(() => null);
+        }
+        return serializeState(clerk);
+      } catch (err) {
+        const formatted = formatClerkError(err);
+        console.warn('[SIRTL3B Clerk] updateProfileImage failed:', formatted);
+        return JSON.stringify(formatted);
+      }
+    },
+
+    async verifySessionAlive() {
+      try {
+        const clerk = window.Clerk || (await ensureLoaded());
+        if (!clerk || !clerk.user || !clerk.session) {
+          return JSON.stringify({ ok: true, alive: false });
+        }
         try {
-          const clerk = window.Clerk;
+          await clerk.user.reload();
+          const tok = await clerk.session.getToken({ skipCache: true });
+          if (!tok || !clerk.user) {
+            notifyDart(clerk);
+            return JSON.stringify({ ok: true, alive: false });
+          }
+          return JSON.stringify({ ok: true, alive: true });
+        } catch (err) {
+          const msg = String((err && (err.message || err.code)) || err || '').toLowerCase();
+          const status = err && (err.status || err.statusCode);
+          if (
+            status === 401 ||
+            status === 404 ||
+            msg.includes('not found') ||
+            msg.includes('unauthorized') ||
+            msg.includes('session_not_found') ||
+            msg.includes('user_not_found') ||
+            msg.includes('signed out')
+          ) {
+            try {
+              await clerk.signOut(() => {});
+            } catch (_) {}
+            notifyDart(clerk);
+            return JSON.stringify({ ok: true, alive: false, deleted: true });
+          }
+          // Transient network error: treat as alive so user isn't kicked offline.
+          return JSON.stringify({ ok: true, alive: true });
+        }
+      } catch (_) {
+        return JSON.stringify({ ok: true, alive: true });
+      }
+    },
+
+    async deleteAccount() {
+      return withMutationLock(async () => {
+        _suppressNotifications = true;
+        try {
+          const clerk = window.Clerk || (await ensureLoaded().catch(() => null));
           _hadOAuthRedirect = false;
           _lastOAuthError = null;
-          if (clerk && clerk.loaded) {
-            await clerk.signOut();
+          let deleted = false;
+          if (clerk && clerk.user && typeof clerk.user.delete === 'function') {
+            try {
+              await clerk.user.delete();
+              deleted = true;
+            } catch (delErr) {
+              console.warn('[SIRTL3B Clerk] user.delete() failed:', formatClerkError(delErr));
+              // If already deleted in Clerk Dashboard, continue clearing local session.
+              await revokeAllClerkSessions(clerk);
+            }
+          } else if (clerk && clerk.loaded) {
+            await revokeAllClerkSessions(clerk);
           }
+          clearAllSiteCookiesAndStorage();
+          _needsFreshDevBrowser = true;
+          return JSON.stringify({ ok: true, deleted });
+        } catch (err) {
+          clearAllSiteCookiesAndStorage();
+          _needsFreshDevBrowser = true;
+          return JSON.stringify(formatClerkError(err));
+        } finally {
+          _suppressNotifications = false;
+        }
+      });
+    },
+
+    async signOut() {
+      return withMutationLock(async () => {
+        _suppressNotifications = true;
+        try {
+          const clerk = window.Clerk || (await ensureLoaded().catch(() => null));
+          _hadOAuthRedirect = false;
+          _lastOAuthError = null;
+          await revokeAllClerkSessions(clerk);
+          clearAllSiteCookiesAndStorage();
+          _needsFreshDevBrowser = true;
           return JSON.stringify({ ok: true });
         } catch (err) {
+          clearAllSiteCookiesAndStorage();
+          _needsFreshDevBrowser = true;
           return JSON.stringify(formatClerkError(err));
+        } finally {
+          _suppressNotifications = false;
         }
       });
     },

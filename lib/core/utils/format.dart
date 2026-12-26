@@ -43,16 +43,29 @@ bool isWeekend(String k) {
 
 int hourOf(String t) => int.parse(t.substring(0, 2));
 
-/// Minutes since midnight. A closing time of 00:00 means midnight (1440).
+/// Minutes since midnight. A closing time of 00:00 or 24:00 means midnight (1440).
 int toMin(String t, {bool isClose = false}) {
-  final m = hourOf(t) * 60 + int.parse(t.substring(3));
-  return (isClose && m == 0) ? 1440 : m;
+  final parts = t.split(':');
+  final h = parts.isNotEmpty ? (int.tryParse(parts[0]) ?? 0) : 0;
+  final min = parts.length > 1 ? (int.tryParse(parts[1]) ?? 0) : 0;
+  final m = h * 60 + min;
+  return (isClose && (m == 0 || h >= 24)) ? 1440 : m;
 }
 
 String fromMin(int m) => '${_pad2((m ~/ 60) % 24)}:${_pad2(m % 60)}';
 
+/// Full 24-hour options (`00:00` .. `23:00` + closing `'00:00'` = midnight 24:00).
+final List<String> allOpenHourOptions = [
+  for (int i = 0; i < 24; i++) '${_pad2(i)}:00',
+];
+
+final List<String> allCloseHourOptions = [
+  for (int i = 1; i < 24; i++) '${_pad2(i)}:00',
+  '00:00',
+];
+
 final List<String> hourOptions = [
-  for (int i = 0; i < 18; i++) '${_pad2(i + 6)}:00',
+  for (int i = 0; i < 24; i++) '${_pad2(i)}:00',
   '00:00',
 ];
 
@@ -69,12 +82,40 @@ String endTime(String t, int dur) {
   return '${_pad2((m ~/ 60) % 24)}:${_pad2(m % 60)}';
 }
 
+bool isPeakHourForPitch(Pitch p, String time) {
+  final h = hourOf(time);
+  if (p.peakHours.isNotEmpty) return p.peakHours.contains(h);
+  return h >= p.peakFrom;
+}
+
 bool isPeak(Pitch p, String date, String time) =>
-    isWeekend(date) || hourOf(time) >= p.peakFrom;
+    isWeekend(date) || isPeakHourForPitch(p, time);
 
 int hourlyPrice(Pitch p, String date, String time) => isWeekend(date)
     ? p.weekendPrice
-    : (hourOf(time) >= p.peakFrom ? p.peakPrice : p.price);
+    : (isPeakHourForPitch(p, time) ? p.peakPrice : p.price);
+
+/// Formats a compact summary of a pitch's peak hours (e.g. `18:00–23:00`).
+String formatPeakHoursSummary(Pitch p) {
+  final hours = p.effectivePeakHours;
+  if (hours.isEmpty) return 'None';
+  if (hours.length == 24) return 'All 24 hours';
+  final ranges = <String>[];
+  int start = hours.first;
+  int prev = hours.first;
+  for (int i = 1; i < hours.length; i++) {
+    final cur = hours[i];
+    if (cur == prev + 1) {
+      prev = cur;
+    } else {
+      ranges.add('${_pad2(start)}:00–${_pad2((prev + 1) % 24)}:00');
+      start = cur;
+      prev = cur;
+    }
+  }
+  ranges.add('${_pad2(start)}:00–${_pad2((prev + 1) % 24)}:00');
+  return ranges.join(', ');
+}
 
 String fmtDH(num n) => '${NumberFormat('#,##0', 'en_US').format(n.round())} DH';
 

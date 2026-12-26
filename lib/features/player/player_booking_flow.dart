@@ -126,8 +126,10 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                   Expanded(
                     child: GestureDetector(
                       behavior: HitTestBehavior.translucent,
-                      onTap: () => setState(
-                          () => _img = (_img + 1) % p.images.length),
+                      onTap: p.images.isEmpty
+                          ? null
+                          : () => setState(
+                              () => _img = (_img + 1) % p.images.length),
                     ),
                   ),
                 ],
@@ -164,7 +166,12 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                         PgIconButton(
                           icon: LucideIcons.share2,
                           label: 'Share',
-                          onPressed: () => s.toast('Pitch link copied'),
+                          onPressed: () {
+                            final text =
+                                'Play football at ${p.name} (${p.format.label}) — ${p.city} · From ${p.price} DH/h\n${directionsUrl(p)}';
+                            Clipboard.setData(ClipboardData(text: text));
+                            s.toast('Pitch details & link copied');
+                          },
                         ),
                         const SizedBox(width: 8),
                         PgIconButton(
@@ -677,12 +684,7 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                       size: PgButtonSize.sm,
                       variant: PgButtonVariant.secondary,
                       icon: LucideIcons.navigation,
-                      onPressed: () {
-                        Clipboard.setData(
-                          ClipboardData(text: directionsUrl(p)),
-                        );
-                        s.toast('Maps link copied', ToastTone.info);
-                      },
+                      onPressed: () => unawaited(openDirections(p, s)),
                       child: const Text('Directions'),
                     ),
                   ],
@@ -891,7 +893,8 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
         e.v == SlotVisual.peak ||
         e.v == SlotVisual.selected);
     const periods = [
-      ('Morning', 0, 12),
+      ('Late night', 0, 6),
+      ('Morning', 6, 12),
       ('Afternoon', 12, 17),
       ('Evening', 17, 24),
     ];
@@ -1029,13 +1032,21 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
                       color: AppColors.fg,
                     ),
                   ),
-                  Text(
-                    hrs.closed
-                        ? 'Closed'
-                        : 'Open ${fromMin(hrs.open)} – ${fromMin(hrs.close)}',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: AppColors.muted,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      hrs.closed
+                          ? 'Closed'
+                          : (hrs.open == 0 && hrs.close == 1440)
+                              ? 'Open 24h (00:00 – 24:00)'
+                              : 'Open ${fromMin(hrs.open)} – ${fromMin(hrs.close)}',
+                      textAlign: TextAlign.right,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.muted,
+                      ),
                     ),
                   ),
                 ],
@@ -1149,7 +1160,9 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Peak pricing applies from ${p.peakFrom}:00 on weekdays and all day on weekends. Longer bookings need consecutive free slots.',
+                      p.effectivePeakHours.isEmpty
+                          ? 'Flat weekday rate (${fmtDH(p.price)}/h) · Weekend rate: ${fmtDH(p.weekendPrice)}/h. Longer bookings need consecutive free slots.'
+                          : 'Peak hours (${fmtDH(p.peakPrice)}/h): ${formatPeakHoursSummary(p)} on weekdays · Weekend rate: ${fmtDH(p.weekendPrice)}/h. Longer bookings need consecutive free slots.',
                       style: const TextStyle(
                         fontSize: 12,
                         height: 1.5,
@@ -1230,7 +1243,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final p = s.pitchById(widget.id);
     final hourly = hourlyPrice(p, widget.date, widget.time);
 
-    void submit() {
+    Future<void> submit() async {
       if (!s.canBook(widget.id, widget.date, widget.time, widget.duration)) {
         s.toast(
           'That slot was just taken — pick another time',
@@ -1240,18 +1253,22 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         return;
       }
       setState(() => _loading = true);
-      Timer(const Duration(milliseconds: 1000), () {
-        if (!mounted) return;
-        final b = s.createBooking(
+      try {
+        final b = await s.createBookingLive(
           pitchId: widget.id,
           date: widget.date,
           time: widget.time,
           duration: widget.duration,
           price: widget.price,
-          name: _name,
+          name: _name.trim(),
         );
+        if (!mounted) return;
         widget.ctx.nav.replace('confirmation', {'bookingId': b.id});
-      });
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _loading = false);
+        s.toast('Booking failed: $e', ToastTone.error);
+      }
     }
 
     return Screen(
@@ -1288,8 +1305,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                   children: [
                     ClipRRect(
                       borderRadius: BorderRadius.circular(12),
-                      child: Image.asset(
-                        p.images.first,
+                      child: PitchPhoto(
+                        source: p.images.firstOrNull,
                         width: 88,
                         height: 76,
                         fit: BoxFit.cover,
@@ -1650,7 +1667,23 @@ class ConfirmationScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppStore>();
-    final b = s.bookings.firstWhere((x) => x.id == bookingId);
+    final b = s.bookings.where((x) => x.id == bookingId).firstOrNull;
+    if (b == null) {
+      return Screen(
+        animate: ScreenAnimation.pushIn,
+        children: [
+          TopBar(title: const Text('Booking'), onBack: onViewBookings),
+          const Padding(
+            padding: EdgeInsets.all(20),
+            child: EmptyState(
+              icon: LucideIcons.calendarCheck,
+              title: 'Booking saved',
+              body: 'Open your bookings list to view all details.',
+            ),
+          ),
+        ],
+      );
+    }
     final p = s.pitchById(b.pitchId);
     final confirmed = b.status == BookingStatus.confirmed;
 
@@ -1709,7 +1742,10 @@ class ConfirmationScreen extends StatelessWidget {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          Image.asset(p.images.first, fit: BoxFit.cover),
+                          PitchPhoto(
+                            source: p.images.firstOrNull,
+                            fit: BoxFit.cover,
+                          ),
                           Container(
                             decoration: const BoxDecoration(
                               gradient: LinearGradient(
@@ -1824,7 +1860,8 @@ class ConfirmationScreen extends StatelessWidget {
                   ],
                 ),
               ),
-              if (confirmed && s.passForBooking(b.id) != null) ...[
+              if ((confirmed || b.status == BookingStatus.pending) &&
+                  s.passForBooking(b.id) != null) ...[
                 const SizedBox(height: 16),
                 BookingPassCard(booking: b, compact: true),
               ],
@@ -1836,12 +1873,7 @@ class ConfirmationScreen extends StatelessWidget {
                       variant: PgButtonVariant.secondary,
                       full: true,
                       icon: LucideIcons.navigation,
-                      onPressed: () {
-                        Clipboard.setData(
-                          ClipboardData(text: directionsUrl(p)),
-                        );
-                        s.toast('Maps link copied', ToastTone.info);
-                      },
+                      onPressed: () => unawaited(openDirections(p, s)),
                       child: const Text('Directions'),
                     ),
                   ),

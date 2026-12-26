@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
+import '../../core/i18n/app_l10n.dart';
 import '../../core/theme/tokens.dart';
 import '../../core/utils/format.dart';
 import '../../data/models.dart';
@@ -144,7 +145,7 @@ class MoreTab extends StatelessWidget {
           ),
         ),
         Section(
-          title: 'Business',
+          title: AppL10n.of(context)('owner.business'),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             child: PgCard(
@@ -153,36 +154,36 @@ class MoreTab extends StatelessWidget {
                 children: [
                   ListRow(
                     icon: LucideIcons.percent,
-                    title: 'Pricing',
+                    title: AppL10n.of(context)('owner.pricing'),
                     subtitle: 'Weekday, weekend, peak & discounts',
                     onTap: () => nav.push('pricing'),
                   ),
                   ListRow(
                     icon: LucideIcons.clock,
-                    title: 'Opening hours',
+                    title: AppL10n.of(context)('owner.opening_hours'),
                     subtitle: 'Weekly hours, closed days, blocked slots',
                     onTap: () => nav.push('availability'),
                   ),
                   ListRow(
                     icon: LucideIcons.star,
-                    title: 'Reviews',
+                    title: AppL10n.of(context)('owner.reviews'),
                     subtitle: '$reviewsToReply awaiting reply',
                     onTap: () => nav.push('reviews'),
                   ),
                   ListRow(
                     icon: LucideIcons.users,
-                    title: 'Customers',
+                    title: AppL10n.of(context)('owner.customers'),
                     subtitle: '$uniquePlayers players',
                     onTap: () => nav.push('customers'),
                   ),
                   ListRow(
                     icon: LucideIcons.shieldCheck,
-                    title: 'Staff & roles',
+                    title: AppL10n.of(context)('owner.staff_roles'),
                     onTap: () => nav.push('staff'),
                   ),
                   ListRow(
                     icon: LucideIcons.phoneCall,
-                    title: 'Call settings',
+                    title: AppL10n.of(context)('owner.call_settings'),
                     subtitle: s.tenantCallSettings.mode ==
                             CallDelegationMode.ownerAndStaff
                         ? 'Owner + ${s.tenantCallSettings.authorizedMemberIds.length} authorized staff'
@@ -191,12 +192,12 @@ class MoreTab extends StatelessWidget {
                   ),
                   ListRow(
                     icon: LucideIcons.chartColumn,
-                    title: 'Revenue & analytics',
+                    title: AppL10n.of(context)('owner.analytics'),
                     onTap: () => nav.push('analytics'),
                   ),
                   ListRow(
                     icon: LucideIcons.creditCard,
-                    title: 'Subscription & billing',
+                    title: AppL10n.of(context)('owner.subscription'),
                     isLast: true,
                     onTap: () => nav.push('subscription'),
                   ),
@@ -206,7 +207,7 @@ class MoreTab extends StatelessWidget {
           ),
         ),
         Section(
-          title: 'Account',
+          title: AppL10n.of(context)('owner.account'),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
             child: PgCard(
@@ -215,30 +216,30 @@ class MoreTab extends StatelessWidget {
                 children: [
                   ListRow(
                     icon: LucideIcons.bell,
-                    title: 'Notifications',
+                    title: AppL10n.of(context)('profile.notifications'),
                     onTap: () => nav.push('notifications'),
                   ),
                   ListRow(
                     icon: LucideIcons.settings,
-                    title: 'Business settings',
+                    title: AppL10n.of(context)('owner.business_settings'),
                     subtitle: s.business.address,
                     onTap: () => nav.push('settings'),
                   ),
                   ListRow(
                     icon: LucideIcons.building2,
-                    title: 'Switch venue workspace',
+                    title: AppL10n.of(context)('owner.switch_workspace'),
                     subtitle: '${s.activeTenant.name} · ${s.activeTenant.city}',
                     onTap: () => showWorkspaceSwitcherSheet(context),
                   ),
                   ListRow(
                     icon: LucideIcons.smartphone,
-                    title: 'Open Staff app',
+                    title: AppL10n.of(context)('owner.open_staff'),
                     subtitle: 'See what your team sees',
                     onTap: () => s.go(Role.staff, 'today'),
                   ),
                   ListRow(
                     icon: LucideIcons.house,
-                    title: 'Switch to Player workspace',
+                    title: AppL10n.of(context)('owner.switch_player'),
                     subtitle: 'Book a pitch as a player',
                     isLast: true,
                     onTap: () => s.go(Role.player, 'home'),
@@ -350,6 +351,7 @@ class StaffManagementScreen extends StatelessWidget {
                           name: owner.name,
                           size: 42,
                           tone: AvatarTone.lime,
+                          imageUrl: owner.avatarUrl,
                         ),
                         const SizedBox(width: 12),
                         Expanded(
@@ -422,7 +424,11 @@ class StaffManagementScreen extends StatelessWidget {
                                 onTap: () => _openEdit(context, s, m),
                                 child: Row(
                                   children: [
-                                    Avatar(name: m.name, size: 42),
+                                    Avatar(
+                                      name: m.name,
+                                      size: 42,
+                                      imageUrl: m.avatarUrl,
+                                    ),
                                     const SizedBox(width: 12),
                                     Expanded(
                                       child: Column(
@@ -1033,12 +1039,12 @@ class _PricingScreenState extends State<PricingScreen> {
   void initState() {
     super.initState();
     final v = useVenue(context, listen: false);
-    final src = v.livePitches.first;
-    _pid = src.id;
-    _price = src.price;
-    _peakPrice = src.peakPrice;
-    _weekendPrice = src.weekendPrice;
-    _peakFrom = src.peakFrom;
+    final src = v.livePitches.firstOrNull ?? v.venuePitches.firstOrNull;
+    _pid = src?.id ?? '';
+    _price = src?.price ?? 200;
+    _peakPrice = src?.peakPrice ?? 250;
+    _weekendPrice = src?.weekendPrice ?? 260;
+    _peakFrom = src?.peakFrom ?? 18;
   }
 
   void _switchPitch(Pitch p) {
@@ -1055,6 +1061,22 @@ class _PricingScreenState extends State<PricingScreen> {
   Widget build(BuildContext context) {
     final v = useVenue(context);
     final s = v.store;
+    if (_pid.isEmpty) {
+      return Screen(
+        animate: ScreenAnimation.pushIn,
+        children: [
+          TopBar(title: const Text('Pricing rules'), onBack: widget.nav.pop),
+          const Padding(
+            padding: EdgeInsets.all(20),
+            child: EmptyState(
+              icon: LucideIcons.coins,
+              title: 'No pitches yet',
+              body: 'Add a pitch first to configure hourly, peak, and weekend pricing.',
+            ),
+          ),
+        ],
+      );
+    }
 
     return Screen(
       animate: ScreenAnimation.pushIn,
@@ -1162,14 +1184,19 @@ class _PricingScreenState extends State<PricingScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    'Special prices & discounts',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.fg,
+                  const Expanded(
+                    child: Text(
+                      'Special prices & discounts',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.fg,
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 8),
                   GestureDetector(
                     onTap: () => _openAddDiscount(context),
                     child: const Row(
@@ -1547,15 +1574,27 @@ class AvailabilityMgmtScreen extends StatelessWidget {
                                     : null,
                                 child: Row(
                                   children: [
-                                    Text(
-                                      s.hours[i].on
-                                          ? '${s.hours[i].open} – ${s.hours[i].close}'
-                                          : 'Closed',
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        color: s.hours[i].on
-                                            ? AppColors.fg
-                                            : AppColors.muted,
+                                    Flexible(
+                                      child: Text(
+                                        !s.hours[i].on
+                                            ? 'Closed'
+                                            : (s.hours[i].open == '00:00' &&
+                                                    (s.hours[i].close == '00:00' ||
+                                                        s.hours[i].close == '24:00'))
+                                                ? '24h (00:00 – 00:00)'
+                                                : '${s.hours[i].open} – ${s.hours[i].close}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          color: s.hours[i].on
+                                              ? (s.hours[i].open == '00:00' &&
+                                                      (s.hours[i].close == '00:00' ||
+                                                          s.hours[i].close == '24:00')
+                                                  ? AppColors.lime
+                                                  : AppColors.fg)
+                                              : AppColors.muted,
+                                        ),
                                       ),
                                     ),
                                     if (s.hours[i].on) ...[
@@ -1625,14 +1664,19 @@ class AvailabilityMgmtScreen extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    'Closed days & holidays',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.fg,
+                  const Expanded(
+                    child: Text(
+                      'Closed days & custom holidays',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.fg,
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 8),
                   GestureDetector(
                     onTap: () => _openAddClosure(context, s, affected),
                     child: const Row(
@@ -1754,14 +1798,19 @@ class AvailabilityMgmtScreen extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    'Blocked slots & maintenance',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.fg,
+                  const Expanded(
+                    child: Text(
+                      'Blocked slots & maintenance',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.fg,
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 8),
                   GestureDetector(
                     onTap: goCalendar,
                     child: const Row(
@@ -1877,7 +1926,7 @@ class AvailabilityMgmtScreen extends StatelessWidget {
   void _openEditDay(BuildContext context, AppStore s, int idx) {
     var open = s.hours[idx].open;
     var close = s.hours[idx].close;
-    var all = false;
+    var applyScope = 'day'; // 'day' | 'open' | 'all7'
     final dayName = fmtDate(
       addDays(dayKey(0), (idx - weekdayIdx(dayKey(0)) + 7) % 7),
       weekdayOnly: true,
@@ -1888,14 +1937,79 @@ class AvailabilityMgmtScreen extends StatelessWidget {
       title: '$dayName hours',
       builder: (sheetCtx) => StatefulBuilder(
         builder: (_, setSt) {
-          final valid = toMin(close, isClose: true) > toMin(open);
-          final slotCount = max(
-            0,
-            (toMin(close, isClose: true) - toMin(open)) ~/ 60,
-          );
+          final is24h = open == '00:00' && (close == '00:00' || close == '24:00');
+          final valid = is24h || toMin(close, isClose: true) > toMin(open);
+          final slotCount = is24h
+              ? 24
+              : max(
+                  0,
+                  (toMin(close, isClose: true) - toMin(open)) ~/ 60,
+                );
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: is24h
+                      ? AppColors.lime.withValues(alpha: 0.08)
+                      : AppColors.ink,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: is24h
+                        ? AppColors.lime.withValues(alpha: 0.35)
+                        : AppColors.line,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      LucideIcons.clock,
+                      size: 17,
+                      color: AppColors.lime,
+                    ),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Open 24 hours (00:00 – 00:00)',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.fg,
+                            ),
+                          ),
+                          Text(
+                            'All 24 hourly slots including 00:00 – 06:00',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Toggle(
+                      on: is24h,
+                      onChanged: (v) => setSt(() {
+                        if (v) {
+                          open = '00:00';
+                          close = '00:00';
+                        } else {
+                          open = '08:00';
+                          close = '23:00';
+                        }
+                      }),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
               Row(
                 children: [
                   Expanded(
@@ -1903,16 +2017,16 @@ class AvailabilityMgmtScreen extends StatelessWidget {
                       label: 'Opens',
                       value: open,
                       onChanged: (v) => setSt(() => open = v),
-                      options: hourOptions.sublist(0, hourOptions.length - 1),
+                      options: allOpenHourOptions,
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: PgSelect(
                       label: 'Closes',
-                      value: close,
+                      value: close == '24:00' ? '00:00' : close,
                       onChanged: (v) => setSt(() => close = v),
-                      options: hourOptions.sublist(1),
+                      options: allCloseHourOptions,
                     ),
                   ),
                 ],
@@ -1921,11 +2035,11 @@ class AvailabilityMgmtScreen extends StatelessWidget {
                 const Padding(
                   padding: EdgeInsets.only(top: 8),
                   child: Text(
-                    'Closing time must be after opening time.',
+                    'Closing time must be after opening time (or set 00:00 – 00:00 for 24h).',
                     style: TextStyle(fontSize: 12, color: AppColors.bad),
                   ),
                 ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
               const Text(
                 'Quick presets',
                 style: TextStyle(
@@ -1940,22 +2054,25 @@ class AvailabilityMgmtScreen extends StatelessWidget {
                 runSpacing: 8,
                 children: [
                   for (final pr in const [
-                    ('09:00', '00:00'),
-                    ('08:00', '23:00'),
-                    ('16:00', '00:00'),
-                    ('10:00', '22:00'),
+                    ('00:00', '00:00', '24h (00:00 – 00:00)'),
+                    ('00:00', '06:00', '00:00 – 06:00'),
+                    ('08:00', '23:00', '08:00 – 23:00'),
+                    ('09:00', '00:00', '09:00 – 00:00'),
+                    ('16:00', '00:00', '16:00 – 00:00'),
+                    ('10:00', '22:00', '10:00 – 22:00'),
                   ])
                     PgChip(
-                      active: open == pr.$1 && close == pr.$2,
+                      active: open == pr.$1 &&
+                          (close == pr.$2 || (pr.$2 == '00:00' && close == '24:00')),
                       onTap: () => setSt(() {
                         open = pr.$1;
                         close = pr.$2;
                       }),
-                      child: Text('${pr.$1} – ${pr.$2}'),
+                      child: Text(pr.$3),
                     ),
                 ],
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
               const Text(
                 'Apply to',
                 style: TextStyle(
@@ -1967,20 +2084,26 @@ class AvailabilityMgmtScreen extends StatelessWidget {
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
+                runSpacing: 8,
                 children: [
                   PgChip(
-                    active: !all,
-                    onTap: () => setSt(() => all = false),
+                    active: applyScope == 'day',
+                    onTap: () => setSt(() => applyScope = 'day'),
                     child: Text('Only ${weekdays[idx]}'),
                   ),
                   PgChip(
-                    active: all,
-                    onTap: () => setSt(() => all = true),
+                    active: applyScope == 'open',
+                    onTap: () => setSt(() => applyScope = 'open'),
                     child: const Text('All open days'),
+                  ),
+                  PgChip(
+                    active: applyScope == 'all7',
+                    onTap: () => setSt(() => applyScope = 'all7'),
+                    child: Text(is24h ? 'All 7 days (24/7)' : 'All 7 days'),
                   ),
                 ],
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
@@ -1988,7 +2111,9 @@ class AvailabilityMgmtScreen extends StatelessWidget {
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Text(
-                  'Players will see $slotCount hourly slots per pitch on this day.',
+                  is24h
+                      ? 'Open 24 hours: players will see all 24 hourly slots (00:00 – 23:00) on this day.'
+                      : 'Players will see $slotCount hourly slots per pitch ($open – $close) on this day.',
                   style: const TextStyle(fontSize: 13, color: AppColors.muted),
                 ),
               ),
@@ -1997,14 +2122,25 @@ class AvailabilityMgmtScreen extends StatelessWidget {
                 full: true,
                 onPressed: valid
                     ? () {
-                        final days = all
-                            ? [
-                                for (int k = 0; k < s.hours.length; k++)
-                                  if (s.hours[k].on) k,
-                              ]
-                            : [idx];
-                        s.setDayHours(days, open: open, close: close);
-                        s.toast('Hours updated · calendar refreshed');
+                        final days = switch (applyScope) {
+                          'all7' => [for (int k = 0; k < s.hours.length; k++) k],
+                          'open' => [
+                              for (int k = 0; k < s.hours.length; k++)
+                                if (s.hours[k].on) k,
+                            ],
+                          _ => [idx],
+                        };
+                        s.setDayHours(
+                          days,
+                          on: applyScope == 'all7' ? true : null,
+                          open: open,
+                          close: close == '24:00' ? '00:00' : close,
+                        );
+                        s.toast(
+                          applyScope == 'all7' && is24h
+                              ? '24/7 hours saved to database'
+                              : 'Hours saved · calendar & players updated',
+                        );
                         Navigator.of(sheetCtx).pop();
                       }
                     : null,
@@ -2026,30 +2162,120 @@ class AvailabilityMgmtScreen extends StatelessWidget {
     var label = '';
     showPgSheet(
       context: context,
-      title: 'Close the venue',
+      title: 'Add custom holiday / closed day',
       builder: (sheetCtx) => StatefulBuilder(
         builder: (_, setSt) {
           final aff = affected(date);
+          final parsedDate = fromKey(date);
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'Date',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: AppColors.fg,
-                ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Holiday date',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.fg,
+                      ),
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () async {
+                      final now = DateTime.now();
+                      final today = DateTime(now.year, now.month, now.day);
+                      final picked = await showDatePicker(
+                        context: sheetCtx,
+                        initialDate:
+                            parsedDate.isBefore(today) ? today : parsedDate,
+                        firstDate: today,
+                        lastDate: today.add(const Duration(days: 365)),
+                      );
+                      if (picked != null) {
+                        setSt(() => date = toKey(picked));
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.lime.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: AppColors.lime.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            LucideIcons.calendar,
+                            size: 13,
+                            color: AppColors.lime,
+                          ),
+                          SizedBox(width: 5),
+                          Text(
+                            'Pick any date',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.lime,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.ink,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.line),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      LucideIcons.calendarOff,
+                      size: 15,
+                      color: AppColors.warn,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        DateFormat('EEEE, d MMMM yyyy').format(parsedDate),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.fg,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
               DateStrip(
                 value: date,
                 days: 30,
                 onChanged: (v) => setSt(() => date = v),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
               const Text(
-                'Reason',
+                'Holiday name / reason',
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w500,
@@ -2064,6 +2290,8 @@ class AvailabilityMgmtScreen extends StatelessWidget {
                   for (final r in const [
                     'Eid al-Fitr',
                     'Eid al-Adha',
+                    'New Year',
+                    'National Holiday',
                     'Turf maintenance',
                     'Private tournament',
                   ])
@@ -2076,7 +2304,7 @@ class AvailabilityMgmtScreen extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               Field(
-                placeholder: 'Or type a reason',
+                placeholder: 'Or type your custom holiday name…',
                 value: label,
                 onChanged: (v) => setSt(() => label = v),
               ),
@@ -2100,16 +2328,16 @@ class AvailabilityMgmtScreen extends StatelessWidget {
               const SizedBox(height: 16),
               PgButton(
                 full: true,
-                onPressed: label.trim().length < 3
+                onPressed: label.trim().length < 2
                     ? null
                     : () {
                         s.addClosure(date, label.trim());
                         s.toast(
-                          'Closed on ${fmtDate(date)} · calendar updated',
+                          'Custom holiday saved for ${fmtDate(date)}',
                         );
                         Navigator.of(sheetCtx).pop();
                       },
-                child: const Text('Close this day'),
+                child: const Text('Save custom holiday & close day'),
               ),
             ],
           );
@@ -2670,8 +2898,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(12),
-                    child: Image.asset(
-                      p.images.first,
+                    child: PitchPhoto(
+                      source: p.images.firstOrNull,
                       width: 48,
                       height: 48,
                       fit: BoxFit.cover,
@@ -2996,7 +3224,16 @@ class SubscriptionScreen extends StatelessWidget {
                             const StatusBadge(status: 'paid'),
                             const SizedBox(width: 8),
                             GestureDetector(
-                              onTap: () => s.toast('Invoice PDF downloaded'),
+                              onTap: () {
+                                final receipt =
+                                    'SIR TL3B Invoice ${invoices[i].id}\n'
+                                    'Venue: ${s.business.name}\n'
+                                    'Plan: ${pl.name}\n'
+                                    'Date: ${invoices[i].date}\n'
+                                    'Amount: ${invoices[i].amount} DH (Paid)';
+                                Clipboard.setData(ClipboardData(text: receipt));
+                                s.toast('Invoice ${invoices[i].id} copied to clipboard');
+                              },
                               child: const Icon(
                                 LucideIcons.download,
                                 size: 17,
@@ -3018,8 +3255,50 @@ class SubscriptionScreen extends StatelessWidget {
                       icon: LucideIcons.creditCard,
                       title: 'Payment method',
                       subtitle: 'Bank transfer · CIH Bank',
-                      onTap: () =>
-                          s.toast('Payment method settings', ToastTone.info),
+                      onTap: () => showPgSheet(
+                        context: context,
+                        title: 'Payment method',
+                        builder: (sheetCtx) => Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const PgCard(
+                              padding: EdgeInsets.all(14),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Active billing method',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.fg,
+                                    ),
+                                  ),
+                                  SizedBox(height: 6),
+                                  Text(
+                                    'Bank transfer · CIH Bank (MAD)\n'
+                                    'Matches are paid in cash directly at your desk — 0% booking commission.',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      height: 1.45,
+                                      color: AppColors.muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            PgButton(
+                              full: true,
+                              onPressed: () {
+                                Navigator.of(sheetCtx).pop();
+                                nav.push('plans');
+                              },
+                              child: const Text('Change subscription plan'),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                     ListRow(
                       icon: LucideIcons.logOut,

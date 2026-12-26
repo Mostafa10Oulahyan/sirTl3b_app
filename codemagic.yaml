@@ -98,13 +98,8 @@ workflows:
       flutter: stable
       xcode: latest
       cocoapods: default
-      # 1. In Codemagic > App settings > Environment variables, create group "sirtl3b_public"
-      #    with PUBLIC client keys only (NEVER server secrets):
-      #    CLERK_PUBLISHABLE_KEY, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, MAPTILER_API_KEY,
-      #    WEBRTC_TURN_URL, WEBRTC_TURN_USERNAME, WEBRTC_TURN_CREDENTIAL
-      # 2. Uncomment the 2 lines below AFTER creating the group:
       groups:
-         - sirtl3b_public
+        - sirtl3b_public
 
     scripts:
       - name: Prepare env assets
@@ -199,32 +194,69 @@ workflows:
       flutter: stable
       xcode: latest
       cocoapods: default
-      # groups:
-      #   - sirtl3b_public
+      groups:
+        - sirtl3b_public
 
     scripts:
       - name: Prepare env assets
         script: |
-          [ -f .env ] || cp .env.example .env
-          for f in env/*.env.example; do
-            target="${f%.example}"
-            [ -f "$target" ] || cp "$f" "$target"
-          done
-          set_key() {
-            [ -z "$3" ] && return 0
-            if grep -q "^$2=" "$1"; then
-              sed -i '' "s|^$2=.*|$2=$3|" "$1"
-            else
-              echo "$2=$3" >> "$1"
-            fi
-          }
-          set_key env/auth.env     CLERK_PUBLISHABLE_KEY    "$CLERK_PUBLISHABLE_KEY"
-          set_key env/supabase.env SUPABASE_URL             "$SUPABASE_URL"
-          set_key env/supabase.env SUPABASE_PUBLISHABLE_KEY "$SUPABASE_PUBLISHABLE_KEY"
-          set_key env/maps.env     MAPTILER_API_KEY         "$MAPTILER_API_KEY"
-          set_key env/calls.env    WEBRTC_TURN_URL          "$WEBRTC_TURN_URL"
-          set_key env/calls.env    WEBRTC_TURN_USERNAME     "$WEBRTC_TURN_USERNAME"
-          set_key env/calls.env    WEBRTC_TURN_CREDENTIAL   "$WEBRTC_TURN_CREDENTIAL"
+          python3 - <<'PY'
+          import os, shutil, glob
+          if not os.path.exists(".env"):
+              shutil.copy(".env.example", ".env")
+          for src in glob.glob("env/*.env.example"):
+              dst = src[:-len(".example")]
+              if not os.path.exists(dst):
+                  shutil.copy(src, dst)
+          mapping = [
+              ("env/auth.env",          "CLERK_PUBLISHABLE_KEY",       True),
+              ("env/supabase.env",      "SUPABASE_URL",                True),
+              ("env/supabase.env",      "SUPABASE_PUBLISHABLE_KEY",    True),
+              ("env/maps.env",          "MAPTILER_API_KEY",            True),
+              ("env/calls.env",         "WEBRTC_TURN_URL",             True),
+              ("env/calls.env",         "WEBRTC_TURN_USERNAME",        True),
+              ("env/calls.env",         "WEBRTC_TURN_CREDENTIAL",      True),
+              (".env",                  "APP_ENV",                     False),
+              ("env/auth.env",          "CLERK_FRONTEND_API_DOMAIN",   False),
+              ("env/auth.env",          "GOOGLE_WEB_CLIENT_ID",        False),
+              ("env/auth.env",          "GOOGLE_IOS_CLIENT_ID",        False),
+              ("env/auth.env",          "GOOGLE_ANDROID_CLIENT_ID",    False),
+              ("env/auth.env",          "AUTH_REDIRECT_URL",           False),
+              ("env/maps.env",          "MAPTILER_STYLE_URL",          False),
+              ("env/calls.env",         "VOICE_CALLS_ENABLED",         False),
+              ("env/calls.env",         "WEBRTC_STUN_URLS",            False),
+              ("env/payments.env",      "ONLINE_PAYMENTS_ENABLED",     False),
+              ("env/payments.env",      "PAYMENT_PROVIDER",            False),
+              ("env/payments.env",      "PAYMENT_PUBLIC_KEY",          False),
+              ("env/payments.env",      "PAYMENT_RETURN_URL",          False),
+              ("env/notifications.env", "PUSH_ENABLED",                False),
+              ("env/notifications.env", "FIREBASE_PROJECT_ID",         False),
+              ("env/notifications.env", "FIREBASE_MESSAGING_SENDER_ID",False),
+              ("env/notifications.env", "FIREBASE_STORAGE_BUCKET",     False),
+              ("env/notifications.env", "FIREBASE_ANDROID_API_KEY",    False),
+              ("env/notifications.env", "FIREBASE_ANDROID_APP_ID",     False),
+              ("env/notifications.env", "FIREBASE_IOS_API_KEY",        False),
+              ("env/notifications.env", "FIREBASE_IOS_APP_ID",         False),
+              ("env/notifications.env", "FIREBASE_IOS_BUNDLE_ID",      False),
+          ]
+          for path, key, required in mapping:
+              val = os.environ.get(key, "").strip()
+              with open(path, "r", encoding="utf-8") as f:
+                  lines = [ln.rstrip("\r\n") for ln in f]
+              if val:
+                  replaced = False
+                  for i, ln in enumerate(lines):
+                      if ln.startswith(f"{key}="):
+                          lines[i] = f"{key}={val}"
+                          replaced = True
+                          break
+                  if not replaced:
+                      lines.append(f"{key}={val}")
+                  with open(path, "w", encoding="utf-8", newline="\n") as f:
+                      f.write("\n".join(lines) + "\n")
+              status = f"SET (len={len(val)})" if val else ("MISSING!" if required else "(default)")
+              print(f"  {path:22s} {key:28s} -> {status}")
+          PY
 
       - name: Get Flutter dependencies
         script: flutter pub get
