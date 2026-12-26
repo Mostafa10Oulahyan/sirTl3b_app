@@ -195,6 +195,7 @@ class ProfileTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppStore>();
+    final l10n = AppL10n.of(context);
     final st = computePlayerStats(s);
     final xpPct = st.nextAt != null
         ? ((st.xp - st.levelAt) / (st.nextAt! - st.levelAt)) * 100
@@ -383,17 +384,17 @@ class ProfileTab extends StatelessWidget {
               children: [
                 _statCol(
                   '${s.isProductionMode ? st.mine.length : st.mine.length + 20}',
-                  AppL10n.of(context)('profile.bookings'),
+                  l10n('profile.bookings'),
                 ),
                 Container(width: 1, height: 34, color: AppColors.line),
                 _statCol(
                   '${st.games}',
-                  AppL10n.of(context)('profile.games_played'),
+                  l10n('profile.games_played'),
                 ),
                 Container(width: 1, height: 34, color: AppColors.line),
                 _statCol(
                   '${st.myReviews}',
-                  AppL10n.of(context)('profile.reviews'),
+                  l10n('profile.reviews'),
                 ),
               ],
             ),
@@ -504,7 +505,7 @@ class ProfileTab extends StatelessWidget {
           ),
         ),
         Section(
-          title: AppL10n.of(context)('settings.account'),
+          title: l10n('settings.account'),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             child: PgCard(
@@ -513,52 +514,61 @@ class ProfileTab extends StatelessWidget {
                 children: [
                   ListRow(
                     icon: LucideIcons.user,
-                    title: AppL10n.of(context)('profile.edit'),
+                    title: l10n('profile.edit'),
                     subtitle: s.profile.email,
                     onTap: () => ctx.nav.push('editProfile'),
                   ),
                   ListRow(
                     icon: LucideIcons.bell,
-                    title: AppL10n.of(context)('profile.notifications'),
+                    title: l10n('profile.notifications'),
                     onTap: () => ctx.nav.push('notifications'),
                   ),
                   ListRow(
-                    icon: LucideIcons.settings,
-                    title: AppL10n.of(context)('profile.settings'),
+                    icon: LucideIcons.languages,
+                    title: l10n('settings.language'),
                     subtitle: AppL10n.labelFor(s.localeCode),
+                    onTap: () => _openLanguageSheet(context, s),
+                  ),
+                  ListRow(
+                    icon: LucideIcons.settings,
+                    title: l10n('profile.settings'),
                     onTap: () => ctx.nav.push('settings'),
                   ),
                   ListRow(
                     icon: LucideIcons.building2,
-                    title: AppL10n.of(context)('profile.spaces'),
+                    title: l10n('profile.spaces'),
                     subtitle: s.authorizedWorkspaces.isNotEmpty
-                        ? '${s.activeTenant.name} · ${AppL10n.of(context)('spaces.title')}'
-                        : AppL10n.of(context)('profile.spaces_sub_empty'),
+                        ? '${s.activeTenant.name} · ${l10n('spaces.title')}'
+                        : l10n('profile.spaces_sub_empty'),
                     onTap: () => showWorkspaceSwitcherSheet(context),
                   ),
                   ListRow(
                     icon: LucideIcons.circleHelp,
-                    title: AppL10n.of(context)('profile.help'),
+                    title: l10n('profile.help'),
                     onTap: () => _openHelpSupportSheet(context, s),
                   ),
                   ListRow(
                     icon: LucideIcons.logOut,
-                    title: AppL10n.of(context)('profile.sign_out'),
+                    title: l10n('profile.sign_out'),
                     danger: true,
                     isLast: true,
                     right: const SizedBox.shrink(),
-                    onTap: () => showPgDialog(
-                      context: context,
-                      title: 'Sign out?',
-                      body:
-                          'You can sign back in anytime with Clerk (email/password or Google).',
-                      confirmLabel: AppL10n.of(context)('profile.sign_out'),
-                      tone: PgButtonVariant.danger,
-                      onConfirm: () async {
-                        await context.read<ClerkAuthService>().signOut();
-                        s.setFlag(playerAuthed: false);
-                      },
-                    ),
+                    onTap: () {
+                      final clerk = context.read<ClerkAuthService>();
+                      showPgDialog(
+                        context: context,
+                        title: '${l10n('profile.sign_out')}?',
+                        body:
+                            'You can sign back in anytime with Clerk (email/password or Google).',
+                        confirmLabel: l10n('profile.sign_out'),
+                        tone: PgButtonVariant.danger,
+                        onConfirm: () {
+                          unawaited(clerk.signOut().whenComplete(() {
+                            s.setFlag(playerAuthed: false);
+                          }));
+                        },
+                      );
+                    },
                   ),
                 ],
               ),
@@ -1622,42 +1632,50 @@ class PlayerSettingsScreen extends StatelessWidget {
                   ListRow(
                     icon: LucideIcons.logOut,
                     title: l10n('profile.sign_out'),
-                    onTap: () => showPgDialog(
-                      context: context,
-                      title: 'Sign out?',
-                      body:
-                          'You can sign back in anytime with Clerk (email/password or Google).',
-                      confirmLabel: l10n('profile.sign_out'),
-                      tone: PgButtonVariant.danger,
-                      onConfirm: () async {
-                        await context.read<ClerkAuthService>().signOut();
-                        s.setFlag(playerAuthed: false);
-                      },
-                    ),
+                    onTap: () {
+                      final clerk = context.read<ClerkAuthService>();
+                      showPgDialog(
+                        context: context,
+                        title: '${l10n('profile.sign_out')}?',
+                        body:
+                            'You can sign back in anytime with Clerk (email/password or Google).',
+                        confirmLabel: l10n('profile.sign_out'),
+                        tone: PgButtonVariant.danger,
+                        onConfirm: () {
+                          unawaited(clerk.signOut().whenComplete(() {
+                            s.setFlag(playerAuthed: false);
+                          }));
+                        },
+                      );
+                    },
                   ),
                   ListRow(
                     icon: LucideIcons.trash2,
                     title: l10n('settings.delete_account'),
                     danger: true,
                     isLast: true,
-                    onTap: () => showPgDialog(
-                      context: context,
-                      title: 'Delete your account?',
-                      body:
-                          'This permanently deletes your account from both Clerk and Supabase and signs you out across devices. This can’t be undone.',
-                      confirmLabel: 'Delete',
-                      tone: PgButtonVariant.danger,
-                      onConfirm: () async {
-                        final clerk = context.read<ClerkAuthService>();
-                        await s.deleteOwnAccount();
-                        await clerk.deleteAccount();
-                        s.clearSessionData();
-                        s.toast(
-                          'Account deleted from Clerk & Supabase',
-                          ToastTone.info,
-                        );
-                      },
-                    ),
+                    onTap: () {
+                      final clerk = context.read<ClerkAuthService>();
+                      showPgDialog(
+                        context: context,
+                        title: 'Delete your account?',
+                        body:
+                            'This permanently deletes your account from both Clerk and Supabase and signs you out across devices. This can’t be undone.',
+                        confirmLabel: 'Delete',
+                        tone: PgButtonVariant.danger,
+                        onConfirm: () {
+                          unawaited(() async {
+                            await s.deleteOwnAccount();
+                            await clerk.deleteAccount();
+                            s.clearSessionData();
+                            s.toast(
+                              'Account deleted from Clerk & Supabase',
+                              ToastTone.info,
+                            );
+                          }());
+                        },
+                      );
+                    },
                   ),
                 ],
               ),
@@ -1665,86 +1683,6 @@ class PlayerSettingsScreen extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-
-  void _openLanguageSheet(BuildContext context, AppStore s) {
-    const langs = [
-      ('en', 'English', 'English · LTR'),
-      ('fr', 'Français', 'French · LTR'),
-      ('ar', 'العربية', 'Arabic · RTL layout'),
-    ];
-    final l10n = AppL10n.of(context);
-    showPgSheet(
-      context: context,
-      title: l10n('settings.language'),
-      builder: (sheetCtx) => Column(
-        children: [
-          for (final item in langs)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Material(
-                color: s.localeCode == item.$1
-                    ? AppColors.lime.withValues(alpha: 0.08)
-                    : AppColors.ink,
-                borderRadius: BorderRadius.circular(12),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () {
-                    Navigator.of(sheetCtx).pop();
-                    unawaited(s.setLocale(item.$1));
-                  },
-                  child: Container(
-                    height: 64,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: s.localeCode == item.$1
-                            ? AppColors.lime
-                            : AppColors.line,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                item.$2,
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.fg,
-                                ),
-                              ),
-                              Text(
-                                item.$3,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.muted,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (s.localeCode == item.$1)
-                          const Icon(
-                            LucideIcons.circleCheck,
-                            size: 20,
-                            color: AppColors.lime,
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
     );
   }
 
@@ -1759,7 +1697,7 @@ class PlayerSettingsScreen extends StatelessWidget {
 
     showPgSheet(
       context: context,
-      title: AppL10n.of(context)('settings.change_password'),
+      title: AppL10n.read(context)('settings.change_password'),
       builder: (sheetCtx) => StatefulBuilder(
         builder: (_, setSt) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1882,7 +1820,7 @@ class PlayerSettingsScreen extends StatelessWidget {
     s.toast('Account data JSON copied to clipboard');
     showPgSheet(
       context: context,
-      title: AppL10n.of(context)('settings.download_data'),
+      title: AppL10n.read(context)('settings.download_data'),
       builder: (sheetCtx) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1926,11 +1864,91 @@ class PlayerSettingsScreen extends StatelessWidget {
   }
 }
 
+void _openLanguageSheet(BuildContext context, AppStore s) {
+  const langs = [
+    ('en', 'English', 'English · LTR'),
+    ('fr', 'Français', 'French · LTR'),
+    ('ar', 'العربية', 'Arabic · RTL layout'),
+  ];
+  final l10n = AppL10n.read(context);
+  showPgSheet(
+    context: context,
+    title: l10n('settings.language'),
+    builder: (sheetCtx) => Column(
+      children: [
+        for (final item in langs)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Material(
+              color: s.localeCode == item.$1
+                  ? AppColors.lime.withValues(alpha: 0.08)
+                  : AppColors.ink,
+              borderRadius: BorderRadius.circular(12),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () {
+                  Navigator.of(sheetCtx).pop();
+                  unawaited(s.setLocale(item.$1));
+                },
+                child: Container(
+                  height: 64,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: s.localeCode == item.$1
+                          ? AppColors.lime
+                          : AppColors.line,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              item.$2,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.fg,
+                              ),
+                            ),
+                            Text(
+                              item.$3,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppColors.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (s.localeCode == item.$1)
+                        const Icon(
+                          LucideIcons.circleCheck,
+                          size: 20,
+                          color: AppColors.lime,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
 void _openHelpSupportSheet(BuildContext context, AppStore s) {
   const supportEmail = 'support@sirtl3b.ma';
   showPgSheet(
     context: context,
-    title: AppL10n.of(context)('profile.help'),
+    title: AppL10n.read(context)('profile.help'),
     builder: (sheetCtx) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

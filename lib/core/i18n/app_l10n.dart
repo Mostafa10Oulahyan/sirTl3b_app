@@ -27,9 +27,21 @@ class AppL10n {
         _ => 'English',
       };
 
-  static AppL10n of(BuildContext context) {
-    final code = context.select<AppStore, String>((s) => s.localeCode);
-    return AppL10n(code);
+  static AppL10n read(BuildContext context) {
+    return AppL10n(context.read<AppStore>().localeCode);
+  }
+
+  static AppL10n of(BuildContext context, {bool listen = true}) {
+    if (!listen) {
+      return AppL10n(context.read<AppStore>().localeCode);
+    }
+    try {
+      final code = context.select<AppStore, String>((s) => s.localeCode);
+      return AppL10n(code);
+    } catch (_) {
+      // Safe fallback if invoked from a tap handler / dialog callback outside build().
+      return AppL10n(context.read<AppStore>().localeCode);
+    }
   }
 
   static String t(String code, String key) {

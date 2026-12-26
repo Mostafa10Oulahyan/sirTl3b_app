@@ -365,4 +365,70 @@ void main() {
 
     await tester.pump(const Duration(seconds: 4));
   });
+
+  testWidgets(
+      'Profile Language picker, Settings Language picker, and Profile Sign out work end-to-end',
+      (WidgetTester tester) async {
+    Env.loadForTest();
+    final clerkAuth = ClerkAuthService(backend: MockClerkAuthBackend());
+    await clerkAuth.initialize();
+    await clerkAuth.signInWithGoogle(
+      mockEmail: 'player@sirtl3b.ma',
+      mockDisplayName: 'Mostafa',
+    );
+    final store = AppStore(useMockData: true);
+    store.setFlag(playerAuthed: true, playerProfileCompleted: true);
+
+    await tester.pumpWidget(
+      PlaygroundRoot(store: store, clerkAuth: clerkAuth),
+    );
+    await tester.pumpAndSettle();
+
+    // Navigate to Profile tab
+    await tester.tap(find.text('Profile'));
+    await tester.pumpAndSettle();
+
+    // 1. Tap Language directly in Profile -> select Français
+    await tester.ensureVisible(find.text('Language'));
+    await tester.tap(find.text('Language'));
+    await tester.pumpAndSettle();
+    expect(find.text('Français'), findsOneWidget);
+    await tester.tap(find.text('Français'));
+    await tester.pumpAndSettle();
+    expect(store.localeCode, equals('fr'));
+    expect(find.text('Se déconnecter'), findsOneWidget);
+
+    // 2. Open Settings -> tap Langue -> select العربية
+    await tester.ensureVisible(find.text('Paramètres'));
+    await tester.tap(find.text('Paramètres'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Langue'));
+    await tester.tap(find.text('Langue'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('العربية'));
+    await tester.pumpAndSettle();
+    expect(store.localeCode, equals('ar'));
+    expect(store.isRtl, isTrue);
+
+    // Go back to Profile
+    final backBtn = find.bySemanticsLabel('Back');
+    await tester.ensureVisible(backBtn);
+    await tester.tap(backBtn);
+    await tester.pumpAndSettle();
+
+    // 3. Tap Sign out in Profile -> dialog opens -> confirm -> signed out
+    final signOutText = find.text('تسجيل الخروج');
+    await tester.ensureVisible(signOutText);
+    await tester.tap(signOutText);
+    await tester.pumpAndSettle();
+    expect(find.text('تسجيل الخروج?'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(PgButton, 'تسجيل الخروج'));
+    await tester.pumpAndSettle();
+
+    expect(clerkAuth.isSignedIn, isFalse);
+    expect(store.flags.playerAuthed, isFalse);
+
+    await tester.pump(const Duration(seconds: 4));
+  });
 }

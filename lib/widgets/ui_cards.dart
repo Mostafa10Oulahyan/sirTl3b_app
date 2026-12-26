@@ -52,12 +52,16 @@ class PitchCard extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 6),
-          Text(
-            '$slotsLeft slots today',
-            style: const TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-              color: AppColors.lime,
+          Flexible(
+            child: Text(
+              '$slotsLeft slots today',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: AppColors.lime,
+              ),
             ),
           ),
         ],

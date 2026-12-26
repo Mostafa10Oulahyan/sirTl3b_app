@@ -1345,71 +1345,74 @@ class ListRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        decoration: isLast
-            ? null
-            : const BoxDecoration(
-                border: Border(bottom: BorderSide(color: AppColors.line)),
-              ),
-        child: Row(
-          children: [
-            if (icon != null) ...[
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: danger
-                      ? AppColors.bad.withValues(alpha: 0.1)
-                      : AppColors.forest.withValues(alpha: 0.7),
-                  borderRadius: BorderRadius.circular(12),
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          decoration: isLast
+              ? null
+              : const BoxDecoration(
+                  border: Border(bottom: BorderSide(color: AppColors.line)),
                 ),
-                alignment: Alignment.center,
-                child: Icon(
-                  icon,
-                  size: 18,
-                  color: danger ? AppColors.bad : AppColors.lime,
-                ),
-              ),
-              const SizedBox(width: 12),
-            ],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w500,
-                      color: danger ? AppColors.bad : AppColors.fg,
-                    ),
+          child: Row(
+            children: [
+              if (icon != null) ...[
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: danger
+                        ? AppColors.bad.withValues(alpha: 0.1)
+                        : AppColors.forest.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                  if (subtitle != null) ...[
-                    const SizedBox(height: 2),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    icon,
+                    size: 18,
+                    color: danger ? AppColors.bad : AppColors.lime,
+                  ),
+                ),
+                const SizedBox(width: 12),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                     Text(
-                      subtitle!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: AppColors.muted,
+                      title,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        color: danger ? AppColors.bad : AppColors.fg,
                       ),
                     ),
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ],
                   ],
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            right ??
-                const Icon(
-                  LucideIcons.chevronRight,
-                  size: 18,
-                  color: AppColors.muted,
                 ),
-          ],
+              ),
+              const SizedBox(width: 8),
+              right ??
+                  const Icon(
+                    LucideIcons.chevronRight,
+                    size: 18,
+                    color: AppColors.muted,
+                  ),
+            ],
+          ),
         ),
       ),
     );
