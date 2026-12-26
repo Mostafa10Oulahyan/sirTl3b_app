@@ -11,7 +11,16 @@ import '../../state/app_store.dart';
 import '../../widgets/ui.dart';
 import 'player_home_explore.dart';
 
-enum BookingTab { upcoming, pending, completed, cancelled }
+enum BookingTab {
+  all,
+  pending,
+  confirmed,
+  checkedIn,
+  completed,
+  cancelled,
+  rejected,
+  noShow,
+}
 
 class MyBookingsTab extends StatelessWidget {
   const MyBookingsTab({
@@ -30,38 +39,50 @@ class MyBookingsTab extends StatelessWidget {
     final s = context.watch<AppStore>();
     final mine = playerBookingsOf(s);
     final groups = <BookingTab, List<Booking>>{
-      BookingTab.upcoming: mine
-          .where((b) =>
-              b.status == BookingStatus.confirmed ||
-              b.status == BookingStatus.checkedIn)
-          .toList(),
+      BookingTab.all: mine,
       BookingTab.pending:
           mine.where((b) => b.status == BookingStatus.pending).toList(),
+      BookingTab.confirmed:
+          mine.where((b) => b.status == BookingStatus.confirmed).toList(),
+      BookingTab.checkedIn:
+          mine.where((b) => b.status == BookingStatus.checkedIn).toList(),
       BookingTab.completed:
           mine.where((b) => b.status == BookingStatus.completed).toList(),
-      BookingTab.cancelled: mine
-          .where((b) =>
-              b.status == BookingStatus.cancelled ||
-              b.status == BookingStatus.rejected ||
-              b.status == BookingStatus.noShow)
-          .toList(),
+      BookingTab.cancelled:
+          mine.where((b) => b.status == BookingStatus.cancelled).toList(),
+      BookingTab.rejected:
+          mine.where((b) => b.status == BookingStatus.rejected).toList(),
+      BookingTab.noShow:
+          mine.where((b) => b.status == BookingStatus.noShow).toList(),
     };
 
     final list = [...groups[tab]!]..sort((a, b) {
         final cmp = '${a.date}${a.time}'.compareTo('${b.date}${b.time}');
-        return (tab == BookingTab.completed || tab == BookingTab.cancelled)
+        return (tab == BookingTab.all ||
+                tab == BookingTab.completed ||
+                tab == BookingTab.cancelled ||
+                tab == BookingTab.rejected ||
+                tab == BookingTab.noShow)
             ? -cmp
             : cmp;
       });
 
     const emptyCopy = <BookingTab, (String, String)>{
-      BookingTab.upcoming: (
-        'No upcoming matches',
-        'Confirmed bookings will show up here.',
+      BookingTab.all: (
+        'No bookings yet',
+        'All your reservations across every status will show up here.',
       ),
       BookingTab.pending: (
         'Nothing pending',
         'Requests awaiting venue confirmation appear here.',
+      ),
+      BookingTab.confirmed: (
+        'No confirmed matches',
+        'Confirmed upcoming bookings will show up here.',
+      ),
+      BookingTab.checkedIn: (
+        'No checked-in matches',
+        'Matches currently checked in at the pitch appear here.',
       ),
       BookingTab.completed: (
         'No completed games yet',
@@ -70,6 +91,14 @@ class MyBookingsTab extends StatelessWidget {
       BookingTab.cancelled: (
         'No cancellations',
         'Great reliability — keep it up.',
+      ),
+      BookingTab.rejected: (
+        'No declined requests',
+        'Requests declined by a venue appear here.',
+      ),
+      BookingTab.noShow: (
+        'No no-shows',
+        'Clean attendance record — great job!',
       ),
     };
 

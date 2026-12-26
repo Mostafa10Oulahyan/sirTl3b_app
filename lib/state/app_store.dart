@@ -3446,42 +3446,68 @@ class AppStore extends ChangeNotifier {
     return fresh;
   }
 
-  /// Live-aware QR + PIN check-in: verifies against Supabase `verify_booking_qr_pin`
-  /// RPC when connected, or uses local deterministic verification in mock/test mode.
+  /// Live-aware arrival check-in: supports QR-only, PIN-only, or QR + PIN
+  /// verification against Supabase `verify_booking_qr_pin` RPC when connected,
+  /// or local deterministic verification in mock/test mode.
   Future<QrPinVerifyOutcome> verifyBookingQrPinLive({
-    required String qrToken,
-    required String pin,
+    String qrToken = '',
+    String pin = '',
+    String? bookingId,
     required Role actor,
   }) async {
     if (_useMockData || _repo == null) {
-      return verifyBookingQrPin(qrToken: qrToken, pin: pin, actor: actor);
+      return verifyBookingQrPin(
+        qrToken: qrToken,
+        pin: pin,
+        bookingId: bookingId,
+        actor: actor,
+      );
     }
     final trimmedQr = qrToken.trim();
     final trimmedPin = pin.trim();
-    if (trimmedQr.isEmpty || trimmedPin.length < 4) {
+    final hasQr = trimmedQr.isNotEmpty;
+    final hasPin = trimmedPin.length >= 4;
+    if (!hasQr && !hasPin) {
       return const QrPinVerifyOutcome(
         isVerified: false,
         result: VerificationAttemptResult.verificationFailed,
-        message: 'Enter both the player’s QR token and 4-digit PIN.',
+        message: 'Scan/paste the player’s QR code OR enter their 4-digit PIN.',
       );
     }
 
     try {
       final res = await _repo!.verifyBookingQrPin(
-        qrToken: trimmedQr,
-        pin: trimmedPin,
+        qrToken: hasQr ? trimmedQr : null,
+        pin: hasPin ? trimmedPin : null,
+        bookingId: bookingId,
+        tenantId: _activeTenantId.isEmpty ? null : _activeTenantId,
       );
       final ok = res['is_verified'] == true ||
           (res['result']?.toString() == 'success');
-      final bookingId = (res['booking_id'] ?? '').toString();
+      final verifiedBookingId = (res['booking_id'] ?? bookingId ?? '').toString();
+      final resultCode = res['result']?.toString() ?? '';
+      final defaultErr = switch (resultCode) {
+        'already_used' => 'This arrival pass has already been used for check-in.',
+        'locked' => 'Locked after too many wrong PIN attempts. Wait 10 min or use QR.',
+        'expired' => 'This arrival pass has expired.',
+        'invalid_state' => 'Only confirmed bookings can be checked in.',
+        'outside_window' => 'Check-in window is not open yet.',
+        _ => 'Invalid QR code or PIN. Please check and try again.',
+      };
       final msg = (res['message'] ??
-              (ok ? 'Arrival verified · checked in!' : 'Invalid QR or PIN.'))
+              (ok
+                  ? (hasQr && hasPin
+                      ? 'Arrival verified via QR + PIN · checked in!'
+                      : hasQr
+                          ? 'Arrival verified via QR · checked in!'
+                          : 'Arrival verified via PIN · checked in!')
+                  : defaultErr))
           .toString();
 
       if (ok) {
         await retrySync();
         final matchedBooking = _bookings
-            .where((x) => x.id == bookingId)
+            .where((x) => x.id == verifiedBookingId)
             .firstOrNull;
         toast('Arrival verified · player checked in');
         return QrPinVerifyOutcome(
@@ -3497,8 +3523,16 @@ class AppStore extends ChangeNotifier {
 
       return QrPinVerifyOutcome(
         isVerified: false,
-        result: VerificationAttemptResult.verificationFailed,
+        result: switch (resultCode) {
+          'already_used' => VerificationAttemptResult.alreadyUsed,
+          'locked' => VerificationAttemptResult.locked,
+          'expired' => VerificationAttemptResult.expired,
+          'invalid_state' => VerificationAttemptResult.invalidState,
+          'outside_window' => VerificationAttemptResult.outsideWindow,
+          _ => VerificationAttemptResult.verificationFailed,
+        },
         message: msg,
+        attemptsLeft: (res['attempts_left'] as num?)?.toInt(),
       );
     } catch (e) {
       return QrPinVerifyOutcome(
@@ -3510,36 +3544,70 @@ class AppStore extends ChangeNotifier {
   }
 
   QrPinVerifyOutcome verifyBookingQrPin({
-    required String qrToken,
-    required String pin,
+    String qrToken = '',
+    String pin = '',
+    String? bookingId,
     required Role actor,
   }) {
     final trimmedQr = qrToken.trim();
     final trimmedPin = pin.trim();
+    final hasQr = trimmedQr.isNotEmpty;
+    final hasPin = trimmedPin.isNotEmpty;
     final now = DateTime.now().millisecondsSinceEpoch;
 
-    if (trimmedQr.isEmpty) {
+    if (!hasQr && !hasPin) {
       return const QrPinVerifyOutcome(
         isVerified: false,
         result: VerificationAttemptResult.verificationFailed,
-        message: 'Scan or enter a valid SIR TL3B QR token.',
+        message: 'Scan a QR code OR enter the player’s 4-digit PIN.',
       );
     }
 
     BookingVerificationPass? matched;
-    for (final pass in _passes.values) {
-      if (pass.qrToken == trimmedQr) {
-        matched = pass;
-        break;
+    if (hasQr) {
+      for (final pass in _passes.values) {
+        if (pass.qrToken == trimmedQr) {
+          matched = pass;
+          break;
+        }
       }
-    }
-
-    if (matched == null) {
-      return const QrPinVerifyOutcome(
-        isVerified: false,
-        result: VerificationAttemptResult.verificationFailed,
-        message: 'Invalid or rotated QR pass. Ask the player to refresh their pass.',
-      );
+      if (matched == null) {
+        return const QrPinVerifyOutcome(
+          isVerified: false,
+          result: VerificationAttemptResult.verificationFailed,
+          message:
+              'Invalid or rotated QR pass. Ask the player to refresh their pass.',
+        );
+      }
+    } else if (bookingId != null && bookingId.isNotEmpty) {
+      matched = _passes[bookingId];
+      if (matched == null) {
+        return const QrPinVerifyOutcome(
+          isVerified: false,
+          result: VerificationAttemptResult.verificationFailed,
+          message: 'No active check-in pass found for this booking.',
+        );
+      }
+    } else {
+      // PIN-only lookup across active confirmed bookings in this workspace.
+      for (final pass in _passes.values) {
+        if (pass.tenantId != _activeTenantId) continue;
+        if (pass.revokedAt != null || pass.usedAt != null) continue;
+        final bk = _bookings.where((x) => x.id == pass.bookingId).firstOrNull;
+        if (bk == null || bk.status != BookingStatus.confirmed) continue;
+        if (pass.pin == trimmedPin) {
+          matched = pass;
+          break;
+        }
+      }
+      if (matched == null) {
+        return const QrPinVerifyOutcome(
+          isVerified: false,
+          result: VerificationAttemptResult.verificationFailed,
+          message:
+              'No confirmed booking in this workspace matches that 4-digit PIN.',
+        );
+      }
     }
 
     if (matched.tenantId != _activeTenantId) {
@@ -3574,7 +3642,8 @@ class AppStore extends ChangeNotifier {
       return const QrPinVerifyOutcome(
         isVerified: false,
         result: VerificationAttemptResult.verificationFailed,
-        message: 'This QR pass was revoked. Ask the player for their latest pass.',
+        message:
+            'This QR pass was revoked. Ask the player for their latest pass.',
       );
     }
 
@@ -3582,7 +3651,8 @@ class AppStore extends ChangeNotifier {
       return QrPinVerifyOutcome(
         isVerified: false,
         result: VerificationAttemptResult.invalidState,
-        message: 'Only confirmed bookings can be checked in (current: ${b.status.key}).',
+        message:
+            'Only confirmed bookings can be checked in (current: ${b.status.key}).',
       );
     }
 
@@ -3590,7 +3660,8 @@ class AppStore extends ChangeNotifier {
       return QrPinVerifyOutcome(
         isVerified: false,
         result: VerificationAttemptResult.locked,
-        message: 'Pass locked after ${Env.verificationMaxPinAttempts} wrong PIN attempts. Use manual check-in after ID verification or wait 10 min.',
+        message:
+            'Pass locked after ${Env.verificationMaxPinAttempts} wrong PIN attempts. Use manual check-in after ID verification or wait 10 min.',
         attemptsLeft: 0,
         lockedUntil: matched.lockedUntil,
       );
@@ -3604,8 +3675,10 @@ class AppStore extends ChangeNotifier {
       );
     }
 
+    // Validate PIN whenever PIN was supplied (or required because QR was omitted).
+    // If only QR was supplied, valid QR alone is sufficient to check in!
     final maxAttempts = Env.verificationMaxPinAttempts;
-    if (trimmedPin != matched.pin) {
+    if (hasPin && trimmedPin != matched.pin) {
       final attempts = matched.failedAttempts + 1;
       if (attempts >= maxAttempts) {
         final lockUntil = now + 10 * 60000;
@@ -3640,6 +3713,12 @@ class AppStore extends ChangeNotifier {
       }
     }
 
+    final viaLabel = hasQr && hasPin
+        ? 'QR + PIN'
+        : hasQr
+            ? 'QR code'
+            : 'PIN';
+
     // Success: consume pass + check in atomically
     _passes = {
       ..._passes,
@@ -3654,7 +3733,7 @@ class AppStore extends ChangeNotifier {
         verificationMethod: VerificationMethod.qrPin,
         timeline: [
           ...x.timeline,
-          TimelineEntry(label: 'Verified arrival via QR + PIN', at: now),
+          TimelineEntry(label: 'Verified arrival via $viaLabel', at: now),
         ],
       );
       return checkedInBooking!;
@@ -3664,16 +3743,16 @@ class AppStore extends ChangeNotifier {
       _notify(
         audience: NoticeAudience.player,
         type: NoticeType.checkin,
-        title: 'QR + PIN check-in verified',
+        title: '$viaLabel check-in verified',
         body: 'Checked in at ${p.name} (${b.time}). Have a great game!',
         bookingId: b.id,
       );
     }
     _log(
       actor.name,
-      '${actor == Role.staff ? (_useMockData ? 'Reda (staff)' : '${_profile.name} (staff)') : _business.name} verified QR + PIN for ${b.customer.name} · ${p.name}',
+      '${actor == Role.staff ? (_useMockData ? 'Reda (staff)' : '${_profile.name} (staff)') : _business.name} verified $viaLabel for ${b.customer.name} · ${p.name}',
     );
-    toast('Verified ${b.customer.name} via QR + PIN');
+    toast('Verified ${b.customer.name} via $viaLabel');
     notifyListeners();
 
     return QrPinVerifyOutcome(

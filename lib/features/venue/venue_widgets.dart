@@ -319,7 +319,7 @@ class VenueBookingDetails extends StatelessWidget {
                 actor: actor,
                 preselectedBookingId: b.id,
               ),
-              child: const Text('Scan QR + PIN check-in'),
+              child: const Text('Check in (QR or PIN)'),
             ),
             const SizedBox(height: 8),
           ],

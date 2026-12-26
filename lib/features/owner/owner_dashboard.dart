@@ -580,6 +580,7 @@ class RequestsTab extends StatefulWidget {
 
 class _RequestsTabState extends State<RequestsTab> {
   String _tab = 'pending';
+  String _historyStatusFilter = 'all';
   String _reason = 'Slot no longer available';
 
   @override
@@ -594,16 +595,62 @@ class _RequestsTabState extends State<RequestsTab> {
     final openDisputes =
         disputes.where((d) => d.status == DisputeStatus.open).length;
 
-    final history = v.venueBookings
-        .where((b) =>
-            b.source == BookingSource.app &&
-            (b.status == BookingStatus.confirmed ||
-                b.status == BookingStatus.rejected ||
-                b.status == BookingStatus.checkedIn ||
-                b.status == BookingStatus.completed))
-        .toList()
+    final allVenueBookings = [...v.venueBookings]
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    final histSlice = history.take(12).toList();
+    final filteredHistory = _historyStatusFilter == 'all'
+        ? allVenueBookings
+        : allVenueBookings
+            .where((b) => b.status.key == _historyStatusFilter)
+            .toList();
+
+    final statusFilters = <(String, String, int)>[
+      ('all', 'All', allVenueBookings.length),
+      (
+        BookingStatus.pending.key,
+        'Pending',
+        allVenueBookings.where((b) => b.status == BookingStatus.pending).length,
+      ),
+      (
+        BookingStatus.confirmed.key,
+        'Confirmed',
+        allVenueBookings
+            .where((b) => b.status == BookingStatus.confirmed)
+            .length,
+      ),
+      (
+        BookingStatus.checkedIn.key,
+        'Checked in',
+        allVenueBookings
+            .where((b) => b.status == BookingStatus.checkedIn)
+            .length,
+      ),
+      (
+        BookingStatus.completed.key,
+        'Completed',
+        allVenueBookings
+            .where((b) => b.status == BookingStatus.completed)
+            .length,
+      ),
+      (
+        BookingStatus.cancelled.key,
+        'Cancelled',
+        allVenueBookings
+            .where((b) => b.status == BookingStatus.cancelled)
+            .length,
+      ),
+      (
+        BookingStatus.rejected.key,
+        'Declined',
+        allVenueBookings
+            .where((b) => b.status == BookingStatus.rejected)
+            .length,
+      ),
+      (
+        BookingStatus.noShow.key,
+        'No-show',
+        allVenueBookings.where((b) => b.status == BookingStatus.noShow).length,
+      ),
+    ];
 
     return Screen(
       children: [
@@ -624,7 +671,11 @@ class _RequestsTabState extends State<RequestsTab> {
                 label: const Text('Disputes'),
                 count: openDisputes,
               ),
-              const SegmentedOption(value: 'history', label: Text('History')),
+              SegmentedOption(
+                value: 'history',
+                label: const Text('All bookings'),
+                count: allVenueBookings.length,
+              ),
             ],
           ),
         ),
@@ -811,26 +862,79 @@ class _RequestsTabState extends State<RequestsTab> {
                           body:
                               'Player no-show disputes for this workspace appear here.',
                         ))
-                  : (histSlice.isNotEmpty
-                  ? PgCard(
-                      clip: true,
-                      child: Column(
-                        children: [
-                          for (int i = 0; i < histSlice.length; i++)
-                            VenueBookingRow(
-                              b: histSlice[i],
-                              isLast: i == histSlice.length - 1,
-                              onOpen: () => widget.nav
-                                  .push('booking', {'id': histSlice[i].id}),
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(
+                          height: 36,
+                          child: ListView(
+                            scrollDirection: Axis.horizontal,
+                            children: [
+                              for (final f in statusFilters) ...[
+                                PgChip(
+                                  active: _historyStatusFilter == f.$1,
+                                  onTap: () => setState(
+                                    () => _historyStatusFilter = f.$1,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(f.$2),
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: _historyStatusFilter == f.$1
+                                              ? AppColors.ink
+                                                  .withValues(alpha: 0.15)
+                                              : Colors.white
+                                                  .withValues(alpha: 0.1),
+                                          borderRadius:
+                                              BorderRadius.circular(4),
+                                        ),
+                                        child: Text(
+                                          '${f.$3}',
+                                          style: const TextStyle(fontSize: 11),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        if (filteredHistory.isNotEmpty)
+                          PgCard(
+                            clip: true,
+                            child: Column(
+                              children: [
+                                for (int i = 0; i < filteredHistory.length; i++)
+                                  VenueBookingRow(
+                                    b: filteredHistory[i],
+                                    isLast: i == filteredHistory.length - 1,
+                                    onOpen: () => widget.nav.push(
+                                      'booking',
+                                      {'id': filteredHistory[i].id},
+                                    ),
+                                  ),
+                              ],
                             ),
-                        ],
-                      ),
-                    )
-                  : const EmptyState(
-                      icon: LucideIcons.inbox,
-                      title: 'No history yet',
-                      body: 'Accepted and declined requests appear here.',
-                    )),
+                          )
+                        else
+                          const EmptyState(
+                            icon: LucideIcons.inbox,
+                            title: 'No matching reservations',
+                            body:
+                                'No bookings match the selected status filter.',
+                          ),
+                      ],
+                    ),
         ),
       ],
     );

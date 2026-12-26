@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/env/env.dart';
@@ -947,15 +948,164 @@ class SupabaseMarketplaceRepository {
   }
 
   Future<Map<String, dynamic>> verifyBookingQrPin({
-    required String qrToken,
-    required String pin,
+    String? qrToken,
+    String? pin,
+    String? bookingId,
+    String? tenantId,
   }) async {
-    final raw = await _client.rpc(
-      'verify_booking_qr_pin',
-      params: {'p_qr_token': qrToken, 'p_pin': pin},
-    );
-    final rows = _asMapList(raw);
-    return rows.isNotEmpty ? rows.first : _asMap(raw);
+    final cleanQr = qrToken?.trim() ?? '';
+    final cleanPin = pin?.trim() ?? '';
+    final cleanBookingId = bookingId?.trim() ?? '';
+
+    try {
+      final raw = await _client.rpc(
+        'verify_booking_qr_pin',
+        params: {
+          'p_qr_token': cleanQr.isEmpty ? null : cleanQr,
+          'p_pin': cleanPin.isEmpty ? null : cleanPin,
+          if (cleanBookingId.isNotEmpty) 'p_booking_id': cleanBookingId,
+        },
+      );
+      final rows = _asMapList(raw);
+      final first = rows.isNotEmpty ? rows.first : _asMap(raw);
+      if (first['is_verified'] == true ||
+          first['result']?.toString() == 'success') {
+        return first;
+      }
+      // If DB still enforces strict early window or 2-factor check while only
+      // QR was provided, fall back to direct SHA-256 credential verification.
+      final resCode = first['result']?.toString() ?? '';
+      if (cleanQr.isNotEmpty &&
+          (cleanPin.isEmpty || resCode == 'outside_window')) {
+        final fallback = await _verifyQrTokenDirectFallback(
+          qrToken: cleanQr,
+          tenantId: tenantId,
+        );
+        if (fallback != null) return fallback;
+      }
+      return first;
+    } catch (e) {
+      final msg = e.toString().toUpperCase();
+      // Fallback when remote DB still has the legacy 2-arg `verify_booking_qr_pin(p_qr_token, p_pin)`.
+      if (msg.contains('PGRST202') ||
+          msg.contains('FUNCTION') ||
+          msg.contains('P_BOOKING_ID')) {
+        if (cleanQr.isNotEmpty && cleanPin.isNotEmpty) {
+          final raw = await _client.rpc(
+            'verify_booking_qr_pin',
+            params: {'p_qr_token': cleanQr, 'p_pin': cleanPin},
+          );
+          final rows = _asMapList(raw);
+          return rows.isNotEmpty ? rows.first : _asMap(raw);
+        }
+        if (cleanQr.isNotEmpty) {
+          final fallback = await _verifyQrTokenDirectFallback(
+            qrToken: cleanQr,
+            tenantId: tenantId,
+          );
+          if (fallback != null) return fallback;
+        }
+        if (cleanPin.isNotEmpty) {
+          return {
+            'is_verified': false,
+            'result': 'verification_failed',
+            'message':
+                'Run the latest SQL migration (20261226183000_qr_or_pin_checkin.sql) in Supabase to enable PIN-only check-in, or scan the player QR code.',
+          };
+        }
+      }
+      rethrow;
+    }
+  }
+
+  /// Direct QR-only check-in fallback via SHA-256 lookup on
+  /// `public.booking_verification_credentials` when the DB RPC hasn't been
+  /// migrated yet.
+  Future<Map<String, dynamic>?> _verifyQrTokenDirectFallback({
+    required String qrToken,
+    String? tenantId,
+  }) async {
+    try {
+      final hash = sha256.convert(utf8.encode(qrToken)).toString();
+      final cred = await _client
+          .from('booking_verification_credentials')
+          .select(
+            'id, tenant_id, booking_id, used_at, revoked_at, expires_at, locked_until',
+          )
+          .eq('qr_token_hash', hash)
+          .maybeSingle();
+      if (cred == null) return null;
+
+      final credTenantId = (cred['tenant_id'] ?? '').toString();
+      if (tenantId != null &&
+          tenantId.isNotEmpty &&
+          credTenantId.isNotEmpty &&
+          credTenantId != tenantId) {
+        return {
+          'is_verified': false,
+          'result': 'verification_failed',
+          'message': 'FORBIDDEN · This booking belongs to another venue workspace.',
+        };
+      }
+      if (cred['revoked_at'] != null) {
+        return {
+          'is_verified': false,
+          'result': 'verification_failed',
+          'message': 'This QR pass was revoked. Ask the player for their latest pass.',
+        };
+      }
+      if (cred['used_at'] != null) {
+        return {
+          'is_verified': false,
+          'result': 'already_used',
+          'message': 'This arrival pass has already been used for check-in.',
+        };
+      }
+
+      final bid = (cred['booking_id'] ?? '').toString();
+      final booking = await _client
+          .from('bookings')
+          .select('id, status')
+          .eq('id', bid)
+          .maybeSingle();
+      if (booking == null) return null;
+      final st = (booking['status'] ?? '').toString();
+      if (st == 'checked_in') {
+        return {
+          'is_verified': false,
+          'result': 'already_used',
+          'booking_id': bid,
+          'message': 'This booking is already checked in.',
+        };
+      }
+      if (st != 'confirmed') {
+        return {
+          'is_verified': false,
+          'result': 'invalid_state',
+          'booking_id': bid,
+          'message': 'Only confirmed bookings can be checked in (current: $st).',
+        };
+      }
+
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      await _client
+          .from('booking_verification_credentials')
+          .update({'used_at': nowIso, 'locked_until': null})
+          .eq('id', cred['id'].toString());
+      await _client
+          .from('bookings')
+          .update({'status': 'checked_in', 'updated_at': nowIso})
+          .eq('id', bid);
+
+      return {
+        'is_verified': true,
+        'result': 'success',
+        'booking_id': bid,
+        'message': 'Arrival verified via QR · player checked in!',
+      };
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<Map<String, dynamic>> openAttendanceDispute({

@@ -39,7 +39,7 @@ class _PlayerMain extends StatefulWidget {
 
 class _PlayerMainState extends State<_PlayerMain> {
   PlayerTab _tab = PlayerTab.home;
-  BookingTab _bookingsTab = BookingTab.upcoming;
+  BookingTab _bookingsTab = BookingTab.all;
   PlayerFilters _filters = PlayerFilters.defaults();
   late final NavStack _nav;
 

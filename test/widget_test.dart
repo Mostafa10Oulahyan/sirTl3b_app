@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:sirtl3b_app/core/auth/clerk_auth_service.dart';
 import 'package:sirtl3b_app/core/env/env.dart';
 import 'package:sirtl3b_app/core/theme/app_theme.dart';
@@ -428,6 +429,69 @@ void main() {
 
     expect(clerkAuth.isSignedIn, isFalse);
     expect(store.flags.playerAuthed, isFalse);
+
+    await tester.pump(const Duration(seconds: 4));
+  });
+
+  testWidgets(
+      'Real QrImageView renders, QR-only & PIN-only check-in both succeed, and Bookings shows all status filters',
+      (WidgetTester tester) async {
+    Env.loadForTest();
+    final store = AppStore(useMockData: true);
+
+    // 1. QR-only check-in succeeds without requiring a PIN
+    final b19Pass = store.passForBooking('b19')!;
+    final qrOnly = store.verifyBookingQrPin(
+      qrToken: b19Pass.qrToken,
+      pin: '',
+      actor: Role.owner,
+    );
+    expect(qrOnly.isVerified, isTrue);
+    expect(qrOnly.booking?.status, equals(BookingStatus.checkedIn));
+
+    // 2. PIN-only check-in succeeds without requiring a QR token
+    final b5Pass = store.passForBooking('b5')!;
+    final pinOnly = store.verifyBookingQrPin(
+      qrToken: '',
+      pin: b5Pass.pin,
+      bookingId: 'b5',
+      actor: Role.owner,
+    );
+    expect(pinOnly.isVerified, isTrue);
+    expect(pinOnly.booking?.status, equals(BookingStatus.checkedIn));
+
+    // 3. Real scannable QrImageView renders inside OpaqueQrCodeView
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: OpaqueQrCodeView(token: 'pgqr_test_real_qr_token_123456'),
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(QrImageView), findsOneWidget);
+
+    // 4. Player Bookings tab shows All + every reservation status filter chip
+    final clerkAuth = ClerkAuthService(backend: MockClerkAuthBackend());
+    await clerkAuth.initialize();
+    await clerkAuth.signInWithGoogle(
+      mockEmail: 'player@sirtl3b.ma',
+      mockDisplayName: 'Mostafa',
+    );
+    store.setFlag(playerAuthed: true, playerProfileCompleted: true);
+    await tester.pumpWidget(
+      PlaygroundRoot(store: store, clerkAuth: clerkAuth),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Bookings'));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(PgChip, 'All'), findsOneWidget);
+    expect(find.widgetWithText(PgChip, 'Pending'), findsOneWidget);
+    expect(find.widgetWithText(PgChip, 'Confirmed'), findsOneWidget);
+    expect(find.widgetWithText(PgChip, 'Checked in'), findsOneWidget);
 
     await tester.pump(const Duration(seconds: 4));
   });

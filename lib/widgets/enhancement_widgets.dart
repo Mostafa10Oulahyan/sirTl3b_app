@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:provider/provider.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import '../core/env/env.dart';
 import '../core/theme/tokens.dart';
 import '../core/utils/format.dart';
@@ -14,7 +16,7 @@ import 'ui_charts.dart';
 import 'ui_inputs.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 1. Deterministic Opaque QR Matrix + Player Arrival Pass Card
+// 1. Real Scannable ISO QR Code (`qr_flutter`) + Player Arrival Pass Card
 // ─────────────────────────────────────────────────────────────────────────────
 
 class OpaqueQrCodeView extends StatelessWidget {
@@ -31,12 +33,13 @@ class OpaqueQrCodeView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cleanToken = token.trim().isEmpty ? 'sirtl3b' : token.trim();
     return Opacity(
       opacity: dimmed ? 0.35 : 1,
       child: Container(
         width: size,
         height: size,
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(16),
@@ -48,86 +51,24 @@ class OpaqueQrCodeView extends StatelessWidget {
             ),
           ],
         ),
-        child: CustomPaint(
-          painter: _QrMatrixPainter(token),
+        child: QrImageView(
+          data: cleanToken,
+          version: QrVersions.auto,
+          errorCorrectionLevel: QrErrorCorrectLevel.M,
+          padding: EdgeInsets.zero,
+          backgroundColor: Colors.white,
+          eyeStyle: const QrEyeStyle(
+            eyeShape: QrEyeShape.square,
+            color: AppColors.ink,
+          ),
+          dataModuleStyle: const QrDataModuleStyle(
+            dataModuleShape: QrDataModuleShape.square,
+            color: AppColors.ink,
+          ),
         ),
       ),
     );
   }
-}
-
-class _QrMatrixPainter extends CustomPainter {
-  _QrMatrixPainter(this.token);
-  final String token;
-
-  static const int _grid = 21;
-
-  bool _isFinder(int r, int c, int or, int oc) {
-    final dr = r - or;
-    final dc = c - oc;
-    if (dr < 0 || dr >= 7 || dc < 0 || dc >= 7) return false;
-    if (dr == 0 || dr == 6 || dc == 0 || dc == 6) return true;
-    if (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4) return true;
-    return false;
-  }
-
-  bool _inFinderZone(int r, int c) {
-    if (r < 8 && c < 8) return true;
-    if (r < 8 && c >= _grid - 8) return true;
-    if (r >= _grid - 8 && c < 8) return true;
-    return false;
-  }
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final cell = size.width / _grid;
-    final dark = Paint()
-      ..color = AppColors.ink
-      ..style = PaintingStyle.fill;
-
-    final bytes = token.codeUnits;
-    var seed = 2166136261;
-    for (final b in bytes) {
-      seed = ((seed ^ b) * 16777619) & 0x7FFFFFFF;
-    }
-
-    for (var r = 0; r < _grid; r++) {
-      for (var c = 0; c < _grid; c++) {
-        var on = false;
-        if (_inFinderZone(r, c)) {
-          on = _isFinder(r, c, 0, 0) ||
-              _isFinder(r, c, 0, _grid - 7) ||
-              _isFinder(r, c, _grid - 7, 0);
-        } else if (r == 6 || c == 6) {
-          on = (r + c).isEven;
-        } else {
-          final idx = r * _grid + c;
-          final b = bytes.isEmpty ? 0 : bytes[idx % bytes.length];
-          final mix = ((seed >> (idx % 17)) ^ (b * 37 + r * 13 + c * 29)) & 0xFF;
-          on = (mix & 1) == 1 || (mix % 5 == 0);
-        }
-
-        if (on) {
-          canvas.drawRRect(
-            RRect.fromRectAndRadius(
-              Rect.fromLTWH(
-                c * cell + 0.3,
-                r * cell + 0.3,
-                cell - 0.6,
-                cell - 0.6,
-              ),
-              Radius.circular(cell * 0.22),
-            ),
-            dark,
-          );
-        }
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _QrMatrixPainter oldDelegate) =>
-      oldDelegate.token != token;
 }
 
 class BookingPassCard extends StatefulWidget {
@@ -229,7 +170,7 @@ class _BookingPassCardState extends State<BookingPassCard> {
           ),
           const SizedBox(height: 12),
           Text(
-            'Show this QR at reception and read your ${pass.pin.length}-digit PIN',
+            'Show this QR OR give your ${pass.pin.length}-digit PIN at reception',
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 12, color: AppColors.muted),
           ),
@@ -444,6 +385,51 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
     }
   }
 
+  Future<void> _submitVerification(AppStore s, {String? scannedToken}) async {
+    final tokenToUse = (scannedToken ?? _qrToken).trim();
+    final pinToUse = _pin.trim();
+    if (_verifying || (tokenToUse.isEmpty && pinToUse.length < 4)) return;
+
+    setState(() {
+      if (scannedToken != null) _qrToken = tokenToUse;
+      _verifying = true;
+      _outcome = null;
+    });
+    try {
+      final res = await s.verifyBookingQrPinLive(
+        qrToken: tokenToUse,
+        pin: pinToUse,
+        bookingId: widget.preselectedBookingId,
+        actor: widget.actor,
+      );
+      if (!mounted) return;
+      setState(() => _outcome = res);
+      if (res.isVerified && res.booking != null) {
+        final bid = res.booking!.id;
+        if (context.mounted) Navigator.of(context).pop();
+        widget.onVerifiedBooking?.call(bid);
+      } else if (res.isVerified) {
+        if (context.mounted) Navigator.of(context).pop();
+        if (widget.preselectedBookingId != null) {
+          widget.onVerifiedBooking?.call(widget.preselectedBookingId!);
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _verifying = false);
+    }
+  }
+
+  Future<void> _openCameraScanner(AppStore s) async {
+    final scanned = await showDialog<String>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.9),
+      builder: (_) => const _LiveQrCameraModal(),
+    );
+    if (!mounted || scanned == null || scanned.trim().isEmpty) return;
+    // Automatically check the player in as soon as their real QR code is scanned!
+    await _submitVerification(s, scannedToken: scanned.trim());
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppStore>();
@@ -457,16 +443,44 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
     Pitch? previewPitch;
     BookingVerificationPass? matchedVenuePass;
     for (final p in venuePasses) {
-      if (p.qrToken == _qrToken.trim()) {
+      if (_qrToken.trim().isNotEmpty && p.qrToken == _qrToken.trim()) {
         matchedVenuePass = p;
         previewBooking =
             s.bookings.where((b) => b.id == p.bookingId).firstOrNull;
-        if (previewBooking != null) {
-          previewPitch = s.pitchById(previewBooking.pitchId);
-        }
         break;
       }
     }
+    if (previewBooking == null && widget.preselectedBookingId != null) {
+      previewBooking = s.bookings
+          .where((b) => b.id == widget.preselectedBookingId)
+          .firstOrNull;
+    }
+    if (previewBooking == null && _pin.trim().length >= 4) {
+      for (final p in venuePasses) {
+        if (p.pin == _pin.trim()) {
+          matchedVenuePass = p;
+          previewBooking =
+              s.bookings.where((b) => b.id == p.bookingId).firstOrNull;
+          break;
+        }
+      }
+    }
+    if (previewBooking != null) {
+      previewPitch = s.maybePitchById(previewBooking.pitchId);
+    }
+
+    final hasQr = _qrToken.trim().isNotEmpty;
+    final hasPin = _pin.trim().length >= 4;
+    final canVerify = !_verifying && (hasQr || hasPin);
+    final btnLabel = _verifying
+        ? 'Verifying…'
+        : hasQr && hasPin
+            ? 'Verify QR + PIN & check in'
+            : hasQr
+                ? 'Verify QR & check in'
+                : hasPin
+                    ? 'Verify PIN & check in'
+                    : 'Scan QR or enter PIN to check in';
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -508,7 +522,7 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Scan Arrival QR + PIN',
+                        'Arrival Check-in (QR or PIN)',
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w600,
@@ -516,7 +530,7 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
                         ),
                       ),
                       Text(
-                        'Workspace · ${s.activeTenant.name}',
+                        'Workspace · ${s.activeTenant.name} · Either QR or PIN is enough',
                         style: const TextStyle(
                           fontSize: 12,
                           color: AppColors.muted,
@@ -532,9 +546,9 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
               ],
             ),
             const SizedBox(height: 16),
-            // Simulated Camera Viewfinder
+            // Real Camera QR Scanner Card
             Container(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: AppColors.ink,
                 borderRadius: BorderRadius.circular(16),
@@ -545,7 +559,7 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
                 ),
               ),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Row(
                     children: [
@@ -562,10 +576,8 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
                       Expanded(
                         child: Text(
                           matchedVenuePass != null
-                              ? 'QR token captured · enter player’s 4-digit PIN'
-                              : s.useMockData
-                                  ? 'Point camera at player QR or tap a live booking below to simulate scan'
-                                  : 'Scan or paste the player’s Arrival QR token (from their Booking details) and ask them for their 4-digit PIN.',
+                              ? 'Pass matched · tap below to confirm check-in'
+                              : 'Scan the player’s QR code with your camera — OR skip scanning and enter their 4-digit PIN below.',
                           style: TextStyle(
                             fontSize: 12,
                             color: matchedVenuePass != null
@@ -575,6 +587,14 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 12),
+                  PgButton(
+                    full: true,
+                    variant: PgButtonVariant.secondary,
+                    icon: LucideIcons.camera,
+                    onPressed: _verifying ? null : () => _openCameraScanner(s),
+                    child: const Text('Scan QR with camera'),
                   ),
                   if (s.useMockData &&
                       (venuePasses.isNotEmpty || crossTenantPass != null)) ...[
@@ -617,12 +637,43 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
             ),
             const SizedBox(height: 12),
             Field(
-              label: 'Opaque QR token',
+              label: 'QR token (optional if using PIN)',
               icon: LucideIcons.qrCode,
               placeholder: 'pgqr_...',
               value: _qrToken,
               onChanged: (v) => setState(() {
                 _qrToken = v;
+                _outcome = null;
+              }),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Expanded(child: Divider(color: AppColors.line)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(
+                    'OR',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.4,
+                      color: AppColors.muted.withValues(alpha: 0.8),
+                    ),
+                  ),
+                ),
+                const Expanded(child: Divider(color: AppColors.line)),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Field(
+              label: 'Player 4-digit check-in PIN (optional if scanning QR)',
+              icon: LucideIcons.keyRound,
+              placeholder: 'Enter 4-digit PIN (e.g. 2285)',
+              keyboardType: TextInputType.number,
+              value: _pin,
+              onChanged: (v) => setState(() {
+                _pin = v;
                 _outcome = null;
               }),
             ),
@@ -701,18 +752,6 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
                 ),
               ),
             ],
-            const SizedBox(height: 12),
-            Field(
-              label: 'Player 4-digit check-in PIN',
-              icon: LucideIcons.keyRound,
-              placeholder: 'Enter 4-digit PIN spoken by player',
-              keyboardType: TextInputType.number,
-              value: _pin,
-              onChanged: (v) => setState(() {
-                _pin = v;
-                _outcome = null;
-              }),
-            ),
             if (_outcome != null) ...[
               const SizedBox(height: 12),
               Container(
@@ -758,31 +797,183 @@ class _QrPinScannerSheetBodyState extends State<_QrPinScannerSheetBody> {
               size: PgButtonSize.lg,
               icon: LucideIcons.shieldCheck,
               loading: _verifying,
-              onPressed: (_verifying ||
-                      _qrToken.trim().isEmpty ||
-                      _pin.trim().length < 4)
-                  ? null
-                  : () async {
-                      setState(() => _verifying = true);
+              onPressed: canVerify ? () => _submitVerification(s) : null,
+              child: Text(btnLabel),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LiveQrCameraModal extends StatefulWidget {
+  const _LiveQrCameraModal();
+
+  @override
+  State<_LiveQrCameraModal> createState() => _LiveQrCameraModalState();
+}
+
+class _LiveQrCameraModalState extends State<_LiveQrCameraModal> {
+  final MobileScannerController _controller = MobileScannerController(
+    detectionSpeed: DetectionSpeed.noDuplicates,
+    formats: const [BarcodeFormat.qrCode],
+  );
+  bool _captured = false;
+  bool _torchOn = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _handleDetect(BarcodeCapture capture) {
+    if (_captured) return;
+    for (final barcode in capture.barcodes) {
+      final raw = barcode.rawValue?.trim();
+      if (raw != null && raw.isNotEmpty) {
+        _captured = true;
+        if (mounted) Navigator.of(context).pop(raw);
+        return;
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: AppColors.ink,
+      insetPadding: const EdgeInsets.all(16),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: const BorderSide(color: AppColors.line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420, maxHeight: 540),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 14, 10, 10),
+              child: Row(
+                children: [
+                  const Icon(
+                    LucideIcons.scanLine,
+                    size: 18,
+                    color: AppColors.lime,
+                  ),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text(
+                      'Scan Player QR Code',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.fg,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Toggle flashlight',
+                    onPressed: () async {
                       try {
-                        final res = await s.verifyBookingQrPinLive(
-                          qrToken: _qrToken,
-                          pin: _pin,
-                          actor: widget.actor,
-                        );
-                        if (!mounted) return;
-                        setState(() => _outcome = res);
-                        if (res.isVerified && res.booking != null) {
-                          final bid = res.booking!.id;
-                          if (context.mounted) Navigator.of(context).pop();
-                          widget.onVerifiedBooking?.call(bid);
-                        }
-                      } finally {
-                        if (mounted) setState(() => _verifying = false);
-                      }
+                        await _controller.toggleTorch();
+                        if (mounted) setState(() => _torchOn = !_torchOn);
+                      } catch (_) {}
                     },
+                    icon: Icon(
+                      _torchOn ? LucideIcons.zap : LucideIcons.zapOff,
+                      size: 18,
+                      color: _torchOn ? AppColors.lime : AppColors.muted,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close scanner',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(
+                      LucideIcons.x,
+                      size: 18,
+                      color: AppColors.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  MobileScanner(
+                    controller: _controller,
+                    onDetect: _handleDetect,
+                    errorBuilder: (_, error) => Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              LucideIcons.cameraOff,
+                              size: 36,
+                              color: AppColors.bad,
+                            ),
+                            const SizedBox(height: 12),
+                            const Text(
+                              'Camera unavailable',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.fg,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              error.errorDetails?.message ??
+                                  'Allow camera permission in your browser/phone settings, or close this dialog and type the player’s 4-digit PIN instead.',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                color: AppColors.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  // Viewfinder targeting frame
+                  IgnorePointer(
+                    child: Center(
+                      child: Container(
+                        width: 220,
+                        height: 220,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: AppColors.lime,
+                            width: 2.5,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: AppColors.lime.withValues(alpha: 0.2),
+                              blurRadius: 18,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 18, vertical: 14),
               child: Text(
-                _verifying ? 'Verifying…' : 'Verify QR + PIN & check in',
+                'Point your camera at the player’s SIR TL3B Arrival QR pass. Check-in completes automatically.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, color: AppColors.muted),
               ),
             ),
           ],
