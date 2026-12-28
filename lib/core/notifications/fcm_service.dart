@@ -75,10 +75,14 @@ Future<void> sirtl3bFirebaseMessagingBackgroundHandler(
   RemoteMessage message,
 ) async {
   try {
-    if (Firebase.apps.isEmpty && Env.hasFirebaseConfig) {
-      final opts = FcmService.buildFirebaseOptionsFromEnv();
+    if (Firebase.apps.isEmpty) {
+      final opts = Env.hasFirebaseConfig
+          ? FcmService.buildFirebaseOptionsFromEnv()
+          : null;
       if (opts != null) {
         await Firebase.initializeApp(options: opts);
+      } else {
+        await Firebase.initializeApp();
       }
     }
   } catch (_) {

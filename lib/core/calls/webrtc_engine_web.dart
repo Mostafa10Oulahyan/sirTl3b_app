@@ -129,6 +129,9 @@ class _BrowserWebRtcAudioEngine implements WebRtcAudioEngine {
   }
 
   @override
+  Future<void> setSpeakerphone(bool enabled) async {}
+
+  @override
   void hangup() {
     try {
       _jsWebRtcHangup();

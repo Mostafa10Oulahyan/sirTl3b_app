@@ -8,6 +8,7 @@ import 'package:sirtl3b_app/core/theme/app_theme.dart';
 import 'package:sirtl3b_app/data/models.dart';
 import 'package:sirtl3b_app/features/player/player_app.dart';
 import 'package:sirtl3b_app/features/player/player_gate.dart';
+import 'package:sirtl3b_app/features/venue/venue_widgets.dart';
 import 'package:sirtl3b_app/main.dart';
 import 'package:sirtl3b_app/state/app_store.dart';
 import 'package:sirtl3b_app/widgets/ui.dart';
@@ -494,5 +495,35 @@ void main() {
     expect(find.widgetWithText(PgChip, 'Checked in'), findsOneWidget);
 
     await tester.pump(const Duration(seconds: 4));
+  });
+
+  testWidgets(
+      'Production mode hides static seed customers and never fabricates unsynced local QR passes',
+      (WidgetTester tester) async {
+    Env.loadForTest();
+    final liveStore = AppStore(useMockData: false);
+
+    // 1. Live mode starts with zero static demo data
+    expect(liveStore.bookings, isEmpty);
+    expect(liveStore.pitches, isEmpty);
+    expect(liveStore.passForBooking('b19'), isNull);
+
+    // 2. CustomersScreen in production mode never shows static Yassine Kettani / Salma Ait Lahcen
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppStore>.value(
+        value: liveStore,
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: CustomersScreen(onOpenBooking: (_) {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Yassine Kettani'), findsNothing);
+    expect(find.text('Salma Ait Lahcen'), findsNothing);
+    expect(find.text('0 players'), findsOneWidget);
   });
 }

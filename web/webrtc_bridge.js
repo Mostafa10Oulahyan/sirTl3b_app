@@ -70,8 +70,12 @@
           const audio = ensureRemoteAudio();
           if (ev.streams && ev.streams[0]) {
             audio.srcObject = ev.streams[0];
-            audio.play().catch(() => {});
+          } else if (ev.track) {
+            audio.srcObject = new MediaStream([ev.track]);
           }
+          audio.muted = false;
+          audio.volume = 1.0;
+          audio.play().catch(() => {});
         };
 
         _pc.onicecandidate = (ev) => {

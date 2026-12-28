@@ -178,6 +178,9 @@ workflows:
           rm -rf build/ios/ipa
           mkdir -p build/ios/ipa/Payload
           cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          [ -f ios/Runner/GoogleService-Info.plist ] && cp ios/Runner/GoogleService-Info.plist build/ios/ipa/Payload/Runner.app/
+          [ -f ios/Runner/notif_ping.wav ] && cp ios/Runner/notif_ping.wav build/ios/ipa/Payload/Runner.app/
+          [ -f ios/Runner/call_ringtone.wav ] && cp ios/Runner/call_ringtone.wav build/ios/ipa/Payload/Runner.app/
           cd build/ios/ipa
           zip -r sirtl3b-unsigned.ipa Payload
 

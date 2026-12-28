@@ -1116,16 +1116,17 @@ class _CustomersScreenState extends State<CustomersScreen> {
             history: st.history,
           );
         }(),
-      for (final c in buildExtraCustomers())
-        (
-          name: c.name,
-          email: c.email,
-          visits: c.visits,
-          last: c.last,
-          spent: c.visits * 230,
-          rate: 100,
-          history: <Booking>[],
-        ),
+      if (v.store.useMockData)
+        for (final c in buildExtraCustomers())
+          (
+            name: c.name,
+            email: c.email,
+            visits: c.visits,
+            last: c.last,
+            spent: c.visits * 230,
+            rate: 100,
+            history: <Booking>[],
+          ),
     ]
         .where((c) => c.name.toLowerCase().contains(_q.toLowerCase()))
         .toList()

@@ -5,6 +5,7 @@ import 'app.dart';
 import 'core/auth/clerk_auth_service.dart';
 import 'core/env/env.dart';
 import 'core/notifications/fcm_service.dart';
+import 'core/notifications/local_notification_service.dart';
 import 'core/supabase/supabase_service.dart';
 import 'data/models.dart';
 import 'data/repositories/device_repository.dart';
@@ -26,6 +27,7 @@ Future<void> main() async {
   );
   final fcmService = FcmService(deviceRepository: deviceRepo);
   await fcmService.initialize();
+  await LocalNotificationService.instance.initialize();
 
   runApp(
     PlaygroundRoot(
@@ -128,6 +130,24 @@ class _PlaygroundRootState extends State<PlaygroundRoot> {
 
   void _wireServices() {
     _fcmService.onForegroundNotification = (payload) {
+      if (payload.notificationType == 'incoming_call') {
+        unawaited(
+          LocalNotificationService.instance.showIncomingCallNotification(
+            callId: payload.data['call_id'] ?? payload.messageId,
+            callerName: payload.data['caller_name'] ?? payload.title,
+            pitchName: payload.body.isNotEmpty ? payload.body : 'SIR TL3B',
+          ),
+        );
+      } else {
+        unawaited(
+          LocalNotificationService.instance.showGeneralNotification(
+            uniqueId: payload.messageId,
+            title: payload.title,
+            body: payload.body,
+            payload: payload.entityId,
+          ),
+        );
+      }
       _store.toast('${payload.title}: ${payload.body}', ToastTone.info);
     };
 

@@ -214,7 +214,11 @@ class _VoiceCallModalState extends State<_VoiceCallModal> {
                     label: _speaker ? 'Speaker' : 'Earpiece',
                     bg: _speaker ? AppColors.raised : AppColors.surface,
                     fg: _speaker ? AppColors.lime : AppColors.fg,
-                    onTap: () => setState(() => _speaker = !_speaker),
+                    onTap: () {
+                      final next = !_speaker;
+                      setState(() => _speaker = next);
+                      unawaited(store.setCallSpeaker(next));
+                    },
                   ),
                 ],
               ),

@@ -27,19 +27,32 @@ class _UsersPageState extends State<UsersPage> {
   Widget build(BuildContext context) {
     final s = context.watch<AppStore>();
     final players = <List<String>>[
-      [s.profile.name, s.profile.city, '24 bookings', s.profile.email],
-      ['Hamza Naciri', 'Casablanca', '18 bookings', 'hamza.naciri@sirtl3b.ma'],
-      ['Amine Zahra', 'Casablanca', '15 bookings', 'amine.zahra@sirtl3b.ma'],
-      ['Nadia Fassi', 'Tangier', '9 bookings', 'nadia.fassi@sirtl3b.ma'],
-      ['Yassine Kettani', 'Rabat', '12 bookings', 'yassine.kettani@sirtl3b.ma'],
-      [
-        'Rachid Alami',
-        'Casablanca',
-        '6 bookings · 2 no-shows',
-        'rachid.alami@sirtl3b.ma',
+      if (s.useMockData) ...[
+        [s.profile.name, s.profile.city, '24 bookings', s.profile.email],
+        ['Hamza Naciri', 'Casablanca', '18 bookings', 'hamza.naciri@sirtl3b.ma'],
+        ['Amine Zahra', 'Casablanca', '15 bookings', 'amine.zahra@sirtl3b.ma'],
+        ['Nadia Fassi', 'Tangier', '9 bookings', 'nadia.fassi@sirtl3b.ma'],
+        ['Yassine Kettani', 'Rabat', '12 bookings', 'yassine.kettani@sirtl3b.ma'],
+        [
+          'Rachid Alami',
+          'Casablanca',
+          '6 bookings · 2 no-shows',
+          'rachid.alami@sirtl3b.ma',
+        ],
+        ['Soufiane Haddad', 'Tangier', '7 bookings', 'soufiane.haddad@sirtl3b.ma'],
+        ['Zakaria Amrani', 'Tetouan', '3 bookings', 'zakaria.amrani@sirtl3b.ma'],
+      ] else ...[
+        for (final name in s.bookings.map((b) => b.customer.name).toSet())
+          () {
+            final mine = s.bookings.where((b) => b.customer.name == name).toList();
+            return [
+              name,
+              s.maybePitchById(mine.first.pitchId)?.city ?? '—',
+              '${mine.length} booking${mine.length == 1 ? '' : 's'}',
+              mine.first.customer.email,
+            ];
+          }(),
       ],
-      ['Soufiane Haddad', 'Tangier', '7 bookings', 'soufiane.haddad@sirtl3b.ma'],
-      ['Zakaria Amrani', 'Tetouan', '3 bookings', 'zakaria.amrani@sirtl3b.ma'],
     ];
 
     final rows = _tab == 'players'
@@ -52,16 +65,17 @@ class _UsersPageState extends State<UsersPage> {
                 for (final st in s.staff)
                   [
                     st.name,
-                    'Casablanca',
-                    '${st.role.label} · Atlas Sports Group',
+                    s.activeTenant.city,
+                    '${st.role.label} · ${s.activeTenant.name}',
                     st.email,
                   ],
-                [
-                  'Imad Bouzid',
-                  'Rabat',
-                  'Receptionist · City Soccer Arena',
-                  'imad.bouzid@citysoccer.ma',
-                ],
+                if (s.useMockData)
+                  [
+                    'Imad Bouzid',
+                    'Rabat',
+                    'Receptionist · City Soccer Arena',
+                    'imad.bouzid@citysoccer.ma',
+                  ],
               ];
 
     final list = rows

@@ -4,9 +4,11 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../core/audio/app_sound_service.dart';
 import '../core/calls/webrtc_engine.dart';
 import '../core/env/env.dart';
 import '../core/i18n/app_l10n.dart';
+import '../core/notifications/local_notification_service.dart';
 import '../core/utils/format.dart';
 import '../data/models.dart';
 import '../data/repositories/supabase_marketplace_repository.dart';
@@ -267,6 +269,10 @@ class AppStore extends ChangeNotifier {
   String? _listeningIncomingProfileId;
   final Set<String> _processedSignalIds = <String>{};
   final Set<String> _dismissedCallIds = <String>{};
+  final Set<String> _serverSyncedPassIds = <String>{};
+  final Set<String> _loadingPassIds = <String>{};
+  final Set<String> _seenNoticeIds = <String>{};
+  bool _noticesSeeded = false;
   final List<Map<String, dynamic>> _pendingRemoteCandidates =
       <Map<String, dynamic>>[];
   bool _remoteDescriptionSet = false;
@@ -559,7 +565,27 @@ class AppStore extends ChangeNotifier {
           ctx.profileId,
           playerName: ctx.displayName,
         );
-        _notices = await repo.fetchNotifications(ctx.profileId);
+        final fetchedNotices = await repo.fetchNotifications(ctx.profileId);
+        if (!_noticesSeeded) {
+          for (final n in fetchedNotices) {
+            _seenNoticeIds.add(n.id);
+          }
+          _noticesSeeded = true;
+        } else {
+          for (final n in fetchedNotices) {
+            if (_seenNoticeIds.add(n.id) && !n.read) {
+              unawaited(
+                LocalNotificationService.instance.showGeneralNotification(
+                  uniqueId: n.id,
+                  title: n.title,
+                  body: n.body,
+                  payload: n.bookingId,
+                ),
+              );
+            }
+          }
+        }
+        _notices = fetchedNotices;
 
         // Subscribe to Supabase Realtime for live updates across all tables.
         repo.subscribeToUserRealtime(
@@ -709,6 +735,10 @@ class AppStore extends ChangeNotifier {
     _cleanupWebRtc();
     _activeCall = null;
     _dismissedCallIds.clear();
+    _serverSyncedPassIds.clear();
+    _loadingPassIds.clear();
+    _seenNoticeIds.clear();
+    _noticesSeeded = false;
     _repo?.unsubscribeRealtime();
     _authContext = null;
     _serverReliability = null;
@@ -2965,6 +2995,13 @@ class AppStore extends ChangeNotifier {
       isIncoming: true,
       startedAt: DateTime.now(),
     );
+    unawaited(
+      LocalNotificationService.instance.showIncomingCallNotification(
+        callId: callId,
+        callerName: peerName,
+        pitchName: pitchName,
+      ),
+    );
     _subscribeActiveCall(callId);
     notifyListeners();
   }
@@ -3015,8 +3052,12 @@ class AppStore extends ChangeNotifier {
           ? (call.answeredAt ?? DateTime.now())
           : call.answeredAt,
     );
+    if (nextStatus == BookingCallStatus.accepted) {
+      unawaited(LocalNotificationService.instance.cancelCallNotification(call.id));
+    }
     if (nextStatus.isTerminal) {
       _dismissedCallIds.add(call.id);
+      unawaited(LocalNotificationService.instance.cancelCallNotification(call.id));
       _cleanupWebRtc();
       _activeCall = null;
       if (nextStatus == BookingCallStatus.cancelledByBooking) {
@@ -3101,12 +3142,19 @@ class AppStore extends ChangeNotifier {
     final call = _activeCall;
     if (call == null || call.status != BookingCallStatus.ringing) return;
 
+    // Stop ringtone and dismiss incoming-call notification BEFORE configuring
+    // WebRTC's iOS/Android voice-chat audio session so audio is never muted.
+    await LocalNotificationService.instance.cancelCallNotification(call.id);
+
     if (!_useMockData && _repo != null) {
       _webrtc?.hangup();
       _webrtc = createWebRtcAudioEngine();
+      // Reset BOTH processed IDs and pending candidates so `_subscribeActiveCall`
+      // cleanly replays the caller's SDP offer AND every ICE candidate sent while ringing!
+      _processedSignalIds.clear();
+      _pendingRemoteCandidates.clear();
       _remoteDescriptionSet = false;
       _answeringOffer = false;
-      _pendingRemoteCandidates.clear();
 
       final initRes = await _webrtc!.initialize(
         iceServers: Env.webrtcIceServers,
@@ -3158,6 +3206,7 @@ class AppStore extends ChangeNotifier {
     final call = _activeCall;
     if (call == null) return;
     _dismissedCallIds.add(call.id);
+    unawaited(LocalNotificationService.instance.cancelCallNotification(call.id));
     if (!_useMockData && _repo != null) {
       unawaited(
         _repo!
@@ -3174,6 +3223,7 @@ class AppStore extends ChangeNotifier {
     final call = _activeCall;
     if (call == null) return;
     _dismissedCallIds.add(call.id);
+    unawaited(LocalNotificationService.instance.cancelCallNotification(call.id));
     if (!_useMockData && _repo != null) {
       unawaited(
         _repo!
@@ -3195,11 +3245,18 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setCallSpeaker(bool enabled) async {
+    await _webrtc?.setSpeakerphone(enabled);
+  }
+
   /// Terminates any active/ringing call tied to a booking when that booking
   /// is refused, cancelled, or expired.
   void terminateCallsForBooking(String bookingId) {
     if (_activeCall != null && _activeCall!.bookingId == bookingId) {
       _dismissedCallIds.add(_activeCall!.id);
+      unawaited(
+        LocalNotificationService.instance.cancelCallNotification(_activeCall!.id),
+      );
       _cleanupWebRtc();
       _activeCall = null;
       toast('Call ended · booking is no longer active', ToastTone.info);
@@ -3208,6 +3265,7 @@ class AppStore extends ChangeNotifier {
   }
 
   void _cleanupWebRtc() {
+    unawaited(AppSoundService.instance.stopCallRingtone());
     _activeCallPollTimer?.cancel();
     _activeCallPollTimer = null;
     _repo?.unsubscribeChannel(_callChannel);
@@ -3340,17 +3398,28 @@ class AppStore extends ChangeNotifier {
       return null;
     }
     final existing = _passes[bookingId];
-    if (existing != null && existing.isActive) return existing;
+    if (existing != null && existing.isActive) {
+      // In live mode, never surface a stale local-only synthetic pass.
+      if (!_useMockData && !_serverSyncedPassIds.contains(bookingId)) {
+        return null;
+      }
+      return existing;
+    }
     return null;
   }
 
-  /// Ensures an arrival QR & PIN pass is loaded in memory for a pending or
-  /// confirmed booking — fetching from Supabase `get_my_booking_qr` when live,
-  /// and issuing a deterministic fallback pass so Booking Details always shows
-  /// a scannable QR code + 4-digit PIN.
-  Future<BookingVerificationPass?> loadPassForBooking(String bookingId) async {
-    final existing = passForBooking(bookingId);
-    if (existing != null) return existing;
+  bool isPassLoading(String bookingId) => _loadingPassIds.contains(bookingId);
+
+  /// Ensures a real server-backed arrival QR & PIN pass is loaded for a booking
+  /// (`get_my_booking_qr` in live mode; deterministic local pass in mock/test mode).
+  Future<BookingVerificationPass?> loadPassForBooking(
+    String bookingId, {
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh) {
+      final existing = passForBooking(bookingId);
+      if (existing != null) return existing;
+    }
 
     final b = _bookings.where((x) => x.id == bookingId).firstOrNull;
     if (b == null ||
@@ -3364,6 +3433,9 @@ class AppStore extends ChangeNotifier {
     final p = pitchById(b.pitchId);
 
     if (!_useMockData && _repo != null) {
+      if (_loadingPassIds.contains(bookingId)) return passForBooking(bookingId);
+      _loadingPassIds.add(bookingId);
+      notifyListeners();
       try {
         final qr = await _repo!.getMyBookingQr(bookingId);
         final token = qr['qr_token']?.toString() ?? '';
@@ -3380,10 +3452,19 @@ class AppStore extends ChangeNotifier {
                 (now + 7 * 86400000),
           );
           _passes = {..._passes, bookingId: pass};
-          notifyListeners();
+          _serverSyncedPassIds.add(bookingId);
           return pass;
         }
-      } catch (_) {}
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint('[SIRTL3B QR] getMyBookingQr($bookingId) failed: $e');
+        }
+      } finally {
+        _loadingPassIds.remove(bookingId);
+        notifyListeners();
+      }
+      // Never invent a fake un-persisted pass in live mode — wait for real DB credential.
+      return null;
     }
 
     final issued = _issuePassInternal(b, now);
@@ -3425,9 +3506,43 @@ class AppStore extends ChangeNotifier {
       return null;
     }
 
+    if (!_useMockData && _repo != null) {
+      unawaited(() async {
+        try {
+          final qr = await _repo!.rotateBookingVerification(
+            bookingId,
+            reason: reason ?? 'player_rotated',
+          );
+          final token = qr['qr_token']?.toString() ?? '';
+          final pin = qr['pin']?.toString() ?? '';
+          if (token.isNotEmpty && pin.isNotEmpty) {
+            final p = pitchById(b.pitchId);
+            final fresh = BookingVerificationPass(
+              credentialId: (qr['credential_id'] ?? bookingId).toString(),
+              bookingId: bookingId,
+              tenantId: p.tenantId,
+              qrToken: token,
+              pin: pin,
+              expiresAt: DateTime.tryParse(qr['expires_at']?.toString() ?? '')
+                      ?.millisecondsSinceEpoch ??
+                  (DateTime.now().millisecondsSinceEpoch + 7 * 86400000),
+              rotationCount: nextCount,
+            );
+            _passes = {..._passes, bookingId: fresh};
+            _serverSyncedPassIds.add(bookingId);
+            toast('New QR & PIN issued · previous pass revoked');
+            notifyListeners();
+          }
+        } catch (e) {
+          toast('Could not rotate pass: $e', ToastTone.error);
+        }
+      }());
+      return current;
+    }
+
     final fresh = _issuePassInternal(b, now, rotationCount: nextCount);
     final p = pitchById(b.pitchId);
-    if (actor != Role.player && b.customer.id == seedMe.id) {
+    if (actor != Role.player && b.customer.id == _profile.id) {
       _notify(
         audience: NoticeAudience.player,
         type: NoticeType.passRotated,
@@ -3894,7 +4009,7 @@ class AppStore extends ChangeNotifier {
             : b)
         .toList();
 
-    if (target.playerId == seedMe.id) {
+    if (target.playerId == _profile.id) {
       _notify(
         audience: NoticeAudience.player,
         type: NoticeType.dispute,

@@ -1860,8 +1860,8 @@ class ConfirmationScreen extends StatelessWidget {
                   ],
                 ),
               ),
-              if ((confirmed || b.status == BookingStatus.pending) &&
-                  s.passForBooking(b.id) != null) ...[
+              if (b.source == BookingSource.app &&
+                  (confirmed || b.status == BookingStatus.pending)) ...[
                 const SizedBox(height: 16),
                 BookingPassCard(booking: b, compact: true),
               ],

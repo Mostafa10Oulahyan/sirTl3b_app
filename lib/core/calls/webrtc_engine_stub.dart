@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../env/env.dart';
@@ -11,12 +13,47 @@ WebRtcAudioEngine buildPlatformWebRtcEngine() {
 }
 
 /// Native iOS & Android WebRTC audio engine backed by `flutter_webrtc`.
-/// Uses the same STUN/TURN configuration (`env/calls.env`) and signaling flow
-/// as the Web browser engine so calls work seamlessly across Web, iOS, and Android.
+/// Explicitly configures iOS `AVAudioSession` (`playAndRecord` + `voiceChat` +
+/// speaker/Bluetooth) and Android communication audio routing, enables remote
+/// tracks at full volume, and wires live speakerphone switching.
 class _NativeWebRtcAudioEngine implements WebRtcAudioEngine {
   RTCPeerConnection? _pc;
   MediaStream? _localStream;
+  final List<MediaStream> _remoteStreams = <MediaStream>[];
+  final List<MediaStreamTrack> _remoteAudioTracks = <MediaStreamTrack>[];
   bool _muted = false;
+  bool _speaker = true;
+
+  Future<void> _configureNativeAudioRouting() async {
+    try {
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        await Helper.setAppleAudioIOMode(
+          AppleAudioIOMode.localAndRemote,
+          preferSpeakerOutput: _speaker,
+        );
+        await Helper.ensureAudioSession();
+      } else if (defaultTargetPlatform == TargetPlatform.android) {
+        await Helper.setAndroidAudioConfiguration(
+          AndroidAudioConfiguration.communication,
+        );
+      }
+      await Helper.setSpeakerphoneOn(_speaker);
+    } catch (_) {}
+  }
+
+  void _attachRemoteAudioTrack(MediaStreamTrack track) {
+    if (track.kind != 'audio') return;
+    track.enabled = true;
+    if (!_remoteAudioTracks.any((t) => t.id == track.id)) {
+      _remoteAudioTracks.add(track);
+    }
+    unawaited(() async {
+      try {
+        await Helper.setVolume(1.0, track);
+        await Helper.setSpeakerphoneOn(_speaker);
+      } catch (_) {}
+    }());
+  }
 
   @override
   Future<({bool ok, String? error})> initialize({
@@ -27,6 +64,10 @@ class _NativeWebRtcAudioEngine implements WebRtcAudioEngine {
     try {
       await _disposeResources();
       onConnectionState('connecting');
+
+      // Configure iOS AVAudioSession & Android communication routing BEFORE
+      // capturing mic / attaching remote tracks so incoming audio is never muted.
+      await _configureNativeAudioRouting();
 
       final stream = await navigator.mediaDevices.getUserMedia(<String, dynamic>{
         'audio': <String, dynamic>{
@@ -50,6 +91,29 @@ class _NativeWebRtcAudioEngine implements WebRtcAudioEngine {
         await pc.addTrack(track, stream);
       }
 
+      // Explicitly retain & enable remote audio tracks on both unified-plan
+      // (`onTrack`) and legacy (`onAddStream`) callbacks.
+      pc.onTrack = (RTCTrackEvent event) {
+        _attachRemoteAudioTrack(event.track);
+        for (final remoteStream in event.streams) {
+          if (!_remoteStreams.any((s) => s.id == remoteStream.id)) {
+            _remoteStreams.add(remoteStream);
+          }
+          for (final t in remoteStream.getAudioTracks()) {
+            _attachRemoteAudioTrack(t);
+          }
+        }
+      };
+
+      pc.onAddStream = (MediaStream remoteStream) {
+        if (!_remoteStreams.any((s) => s.id == remoteStream.id)) {
+          _remoteStreams.add(remoteStream);
+        }
+        for (final t in remoteStream.getAudioTracks()) {
+          _attachRemoteAudioTrack(t);
+        }
+      };
+
       pc.onIceCandidate = (RTCIceCandidate? candidate) {
         if (candidate == null || candidate.candidate == null) return;
         onIceCandidate(<String, dynamic>{
@@ -60,13 +124,18 @@ class _NativeWebRtcAudioEngine implements WebRtcAudioEngine {
       };
 
       pc.onConnectionState = (RTCPeerConnectionState state) {
-        onConnectionState(_mapPeerState(state));
+        final mapped = _mapPeerState(state);
+        if (mapped == 'connected') {
+          unawaited(_configureNativeAudioRouting());
+        }
+        onConnectionState(mapped);
       };
 
       pc.onIceConnectionState = (RTCIceConnectionState state) {
         switch (state) {
           case RTCIceConnectionState.RTCIceConnectionStateConnected:
           case RTCIceConnectionState.RTCIceConnectionStateCompleted:
+            unawaited(_configureNativeAudioRouting());
             onConnectionState('connected');
             break;
           case RTCIceConnectionState.RTCIceConnectionStateFailed:
@@ -145,6 +214,7 @@ class _NativeWebRtcAudioEngine implements WebRtcAudioEngine {
         'offerToReceiveVideo': false,
       });
       await pc.setLocalDescription(answer);
+      await _configureNativeAudioRouting();
       return (ok: true, sdp: answer.sdp, type: answer.type, error: null);
     } catch (e) {
       return (ok: false, sdp: null, type: null, error: e.toString());
@@ -160,6 +230,7 @@ class _NativeWebRtcAudioEngine implements WebRtcAudioEngine {
     if (pc == null) return false;
     try {
       await pc.setRemoteDescription(RTCSessionDescription(sdp, type));
+      await _configureNativeAudioRouting();
       return true;
     } catch (_) {
       return false;
@@ -190,17 +261,41 @@ class _NativeWebRtcAudioEngine implements WebRtcAudioEngine {
     if (stream != null) {
       for (final track in stream.getAudioTracks()) {
         track.enabled = !muted;
+        unawaited(Helper.setMicrophoneMute(muted, track).catchError((_) {}));
       }
     }
   }
 
   @override
+  Future<void> setSpeakerphone(bool enabled) async {
+    _speaker = enabled;
+    try {
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        await Helper.setAppleAudioIOMode(
+          AppleAudioIOMode.localAndRemote,
+          preferSpeakerOutput: enabled,
+        );
+      }
+      await Helper.setSpeakerphoneOn(enabled);
+    } catch (_) {}
+  }
+
+  @override
   void hangup() {
     _muted = false;
-    _disposeResources();
+    _speaker = true;
+    unawaited(_disposeResources());
   }
 
   Future<void> _disposeResources() async {
+    _remoteAudioTracks.clear();
+    for (final s in _remoteStreams) {
+      try {
+        await s.dispose();
+      } catch (_) {}
+    }
+    _remoteStreams.clear();
+
     final stream = _localStream;
     _localStream = null;
     if (stream != null) {
@@ -223,13 +318,20 @@ class _NativeWebRtcAudioEngine implements WebRtcAudioEngine {
         await pc.dispose();
       } catch (_) {}
     }
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await Helper.clearAndroidCommunicationDevice();
+      } catch (_) {}
+    }
   }
 }
 
 /// Deterministic VM test adapter used only when `APP_ENV=test`.
 class _TestStubWebRtcAudioEngine implements WebRtcAudioEngine {
   bool _muted = false;
+  bool _speaker = true;
   bool get isMuted => _muted;
+  bool get isSpeakerOn => _speaker;
 
   @override
   Future<({bool ok, String? error})> initialize({
@@ -280,5 +382,11 @@ class _TestStubWebRtcAudioEngine implements WebRtcAudioEngine {
   void setMuted(bool muted) => _muted = muted;
 
   @override
-  void hangup() => _muted = false;
+  Future<void> setSpeakerphone(bool enabled) async => _speaker = enabled;
+
+  @override
+  void hangup() {
+    _muted = false;
+    _speaker = true;
+  }
 }

@@ -239,7 +239,7 @@ class Env {
   static String get paymentReturnUrl => _str('PAYMENT_RETURN_URL', '');
 
   // ── Firebase Cloud Messaging (FCM Push Notifications ONLY) ──────────────────
-  static bool get pushEnabled => _bool('PUSH_ENABLED', false);
+  static bool get pushEnabled => _bool('PUSH_ENABLED', appEnv != 'test');
   static String get firebaseProjectId => _str('FIREBASE_PROJECT_ID', '');
   static String get firebaseMessagingSenderId =>
       _str('FIREBASE_MESSAGING_SENDER_ID', _str('FCM_SENDER_ID', ''));

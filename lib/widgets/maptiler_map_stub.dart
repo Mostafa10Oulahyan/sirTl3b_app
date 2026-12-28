@@ -82,8 +82,12 @@ class _NativeMapTilerViewState extends State<_NativeMapTilerView> {
   late double _zoom;
   double _scaleStartZoom = 12.0;
 
-  bool get _useLiveTiles =>
-      Env.hasMapTilerConfig && Env.appEnv != 'test';
+  /// `0` = MapTiler Streets (when configured), `1` = CARTO Voyager @2x, `2` = OpenStreetMap.
+  /// Automatically falls back from MapTiler -> CARTO -> OSM if a MapTiler key is
+  /// HTTP-referrer restricted on mobile (HTTP 403) so the map ALWAYS renders!
+  late int _tileProvider;
+
+  bool get _useLiveTiles => Env.appEnv != 'test';
 
   @override
   void initState() {
@@ -91,6 +95,7 @@ class _NativeMapTilerViewState extends State<_NativeMapTilerView> {
     _lat = widget.centerLat;
     _lng = widget.centerLng;
     _zoom = widget.zoom.clamp(_minZoom, _maxZoom);
+    _tileProvider = Env.hasMapTilerConfig ? 0 : 1;
     _attachController();
   }
 
@@ -178,9 +183,27 @@ class _NativeMapTilerViewState extends State<_NativeMapTilerView> {
     });
   }
 
-  String _tileUrl(int z, int x, int y) {
-    final key = Uri.encodeQueryComponent(Env.maptilerApiKey);
-    return 'https://api.maptiler.com/maps/streets-v2/$z/$x/$y@2x.png?key=$key';
+  String _tileUrl(int provider, int z, int x, int y) {
+    if (provider == 0 && Env.hasMapTilerConfig) {
+      final key = Uri.encodeQueryComponent(Env.maptilerApiKey);
+      return 'https://api.maptiler.com/maps/streets-v2/256/$z/$x/$y@2x.png?key=$key';
+    }
+    if (provider == 1) {
+      const subs = ['a', 'b', 'c', 'd'];
+      final sub = subs[(x + y).abs() % subs.length];
+      return 'https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y@2x.png';
+    }
+    return 'https://tile.openstreetmap.org/$z/$x/$y.png';
+  }
+
+  void _promoteFallbackProvider(int failedProvider) {
+    if (!mounted || _tileProvider != failedProvider || failedProvider >= 2) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _tileProvider != failedProvider) return;
+      setState(() => _tileProvider = failedProvider + 1);
+    });
   }
 
   @override
@@ -215,20 +238,35 @@ class _NativeMapTilerViewState extends State<_NativeMapTilerView> {
                 final wrappedX = ((tx % maxTile) + maxTile) % maxTile;
                 final left = tx * scaledTile - (centerWorld.dx - halfW);
                 final top = ty * scaledTile - (centerWorld.dy - halfH);
+                final provider = _tileProvider;
                 tileWidgets.add(
                   Positioned(
+                    key: ValueKey('tile_${provider}_${intZoom}_${wrappedX}_$ty'),
                     left: left,
                     top: top,
                     width: scaledTile + 0.5,
                     height: scaledTile + 0.5,
                     child: Image.network(
-                      _tileUrl(intZoom, wrappedX, ty),
+                      _tileUrl(provider, intZoom, wrappedX, ty),
+                      headers: const {'User-Agent': 'SIRTL3B/1.0 (Flutter)'},
                       fit: BoxFit.fill,
                       gaplessPlayback: true,
                       filterQuality: FilterQuality.medium,
-                      errorBuilder: (_, _, _) => Container(
-                        color: AppColors.mapBg,
-                      ),
+                      errorBuilder: (_, _, _) {
+                        _promoteFallbackProvider(provider);
+                        if (provider < 2) {
+                          return Image.network(
+                            _tileUrl(provider + 1, intZoom, wrappedX, ty),
+                            headers: const {'User-Agent': 'SIRTL3B/1.0 (Flutter)'},
+                            fit: BoxFit.fill,
+                            gaplessPlayback: true,
+                            errorBuilder: (_, _, _) => Container(
+                              color: AppColors.mapBg,
+                            ),
+                          );
+                        }
+                        return Container(color: AppColors.mapBg);
+                      },
                     ),
                   ),
                 );
@@ -400,9 +438,13 @@ class _NativeMapTilerViewState extends State<_NativeMapTilerView> {
                           color: AppColors.bg.withValues(alpha: 0.7),
                           borderRadius: BorderRadius.circular(6),
                         ),
-                        child: const Text(
-                          '© MapTiler © OpenStreetMap',
-                          style: TextStyle(
+                        child: Text(
+                          _tileProvider == 0
+                              ? '© MapTiler © OpenStreetMap'
+                              : _tileProvider == 1
+                                  ? '© OpenStreetMap © CARTO'
+                                  : '© OpenStreetMap contributors',
+                          style: const TextStyle(
                             fontSize: 9,
                             color: AppColors.muted,
                           ),

@@ -630,9 +630,9 @@ class _BookingDetailsScreenState extends State<BookingDetailsScreen> {
                   ],
                 ),
               ),
-              if ((b.status == BookingStatus.confirmed ||
-                      b.status == BookingStatus.pending) &&
-                  s.passForBooking(b.id) != null) ...[
+              if (b.source == BookingSource.app &&
+                  (b.status == BookingStatus.confirmed ||
+                      b.status == BookingStatus.pending)) ...[
                 const SizedBox(height: 16),
                 BookingPassCard(booking: b),
               ],

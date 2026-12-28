@@ -926,6 +926,31 @@ class SupabaseMarketplaceRepository {
     }
   }
 
+  Future<void> triggerRemotePush({
+    required String recipientUserId,
+    required String title,
+    required String body,
+    String type = 'announcement',
+    String? bookingId,
+  }) async {
+    if (recipientUserId.trim().isEmpty) return;
+    try {
+      await _client.functions.invoke(
+        'push-notify',
+        body: <String, dynamic>{
+          'recipient_user_id': recipientUserId,
+          'title': title,
+          'body': body,
+          'type': type,
+          if (bookingId != null && bookingId.isNotEmpty)
+            'booking_id': bookingId,
+        },
+      );
+    } catch (_) {
+      // Best-effort remote push; never block primary DB operations.
+    }
+  }
+
   Future<Map<String, dynamic>> getMyBookingQr(String bookingId) async {
     final raw = await _client.rpc(
       'get_my_booking_qr',

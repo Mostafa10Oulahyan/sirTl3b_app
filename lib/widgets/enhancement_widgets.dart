@@ -89,10 +89,120 @@ class _BookingPassCardState extends State<BookingPassCard> {
   bool _showPin = false;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      context.read<AppStore>().loadPassForBooking(widget.booking.id);
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant BookingPassCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.booking.id != widget.booking.id ||
+        oldWidget.booking.status != widget.booking.status) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        context.read<AppStore>().loadPassForBooking(
+              widget.booking.id,
+              forceRefresh: widget.booking.status == BookingStatus.confirmed &&
+                  oldWidget.booking.status != BookingStatus.confirmed,
+            );
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final s = context.watch<AppStore>();
     final pass = s.passForBooking(widget.booking.id);
-    if (pass == null) return const SizedBox.shrink();
+    if (pass == null) {
+      final isPending = widget.booking.status == BookingStatus.pending;
+      final isLoading = s.isPassLoading(widget.booking.id);
+      return Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF132419), AppColors.surface],
+          ),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: (isPending ? AppColors.warn : AppColors.lime)
+                .withValues(alpha: 0.28),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: (isPending ? AppColors.warn : AppColors.lime)
+                        .withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    isPending ? LucideIcons.clock : LucideIcons.qrCode,
+                    size: 18,
+                    color: isPending ? AppColors.warn : AppColors.lime,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Arrival QR & PIN Pass',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.fg,
+                        ),
+                      ),
+                      Text(
+                        isPending
+                            ? 'Waiting for venue confirmation · your live QR & PIN pass will unlock automatically once accepted'
+                            : isLoading
+                                ? 'Loading your verified QR & PIN pass from server…'
+                                : 'Tap below to load your verified QR & PIN pass',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: isPending ? AppColors.warn : AppColors.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if (!isPending) ...[
+              const SizedBox(height: 14),
+              PgButton(
+                size: PgButtonSize.sm,
+                variant: PgButtonVariant.secondary,
+                loading: isLoading,
+                icon: LucideIcons.refreshCw,
+                onPressed: isLoading
+                    ? null
+                    : () => s.loadPassForBooking(
+                          widget.booking.id,
+                          forceRefresh: true,
+                        ),
+                child: const Text('Load verified QR & PIN pass'),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
 
     final now = DateTime.now().millisecondsSinceEpoch;
     final locked = pass.isLocked(now);

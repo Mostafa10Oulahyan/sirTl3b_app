@@ -27,6 +27,8 @@ abstract class WebRtcAudioEngine {
 
   void setMuted(bool muted);
 
+  Future<void> setSpeakerphone(bool enabled);
+
   void hangup();
 }
 

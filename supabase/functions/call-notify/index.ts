@@ -208,8 +208,24 @@ Deno.serve(async (req: Request) => {
               caller_name: callerName,
               caller_role: String(session.caller_role),
             },
-            android: { priority: "high" },
-            apns: { headers: { "apns-priority": "10" } },
+            android: {
+              priority: "high",
+              notification: {
+                channel_id: "sirtl3b_calls",
+                sound: "call_ringtone",
+                default_sound: false,
+                notification_priority: "PRIORITY_MAX",
+              },
+            },
+            apns: {
+              headers: { "apns-priority": "10", "apns-push-type": "alert" },
+              payload: {
+                aps: {
+                  sound: "call_ringtone.wav",
+                  "interruption-level": "time-sensitive",
+                },
+              },
+            },
           },
         }),
       },

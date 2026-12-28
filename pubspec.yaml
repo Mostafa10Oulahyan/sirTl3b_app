@@ -52,6 +52,8 @@ dependencies:
   qr_flutter: ^4.1.0
   mobile_scanner: ^7.5.1
   crypto: ^3.0.8
+  flutter_local_notifications: ^23.2.0
+  audioplayers: ^6.8.1
 
 dev_dependencies:
   flutter_test:
@@ -77,6 +79,7 @@ flutter:
 
   assets:
     - assets/images/
+    - assets/sounds/
     - .env
     - env/supabase.env
     - env/auth.env
