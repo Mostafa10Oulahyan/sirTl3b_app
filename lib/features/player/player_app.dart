@@ -105,8 +105,12 @@ class _PlayerMainState extends State<_PlayerMain> {
       openExplore: _openExplore,
     );
 
+    final isPlayerOnly = !store.canAccessRole(Role.owner) &&
+        !store.canAccessRole(Role.staff);
     final unread = store.notices
-        .where((n) => n.audience == NoticeAudience.player && !n.read)
+        .where(
+          (n) => (isPlayerOnly || n.audience == NoticeAudience.player) && !n.read,
+        )
         .length;
     final pendingCount = store.bookings
         .where((b) =>

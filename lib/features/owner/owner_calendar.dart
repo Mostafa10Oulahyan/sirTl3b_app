@@ -68,7 +68,9 @@ class _OwnerCalendarTabState extends State<OwnerCalendarTab> {
       };
 
   static bool _liveBooking(Booking b) =>
-      b.status != BookingStatus.cancelled && b.status != BookingStatus.rejected;
+      b.status != BookingStatus.cancelled &&
+      b.status != BookingStatus.rejected &&
+      b.status != BookingStatus.expired;
 
   static int _minutesNow() {
     final d = DateTime.now();

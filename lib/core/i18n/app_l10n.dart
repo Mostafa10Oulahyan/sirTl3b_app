@@ -105,6 +105,7 @@ class AppL10n {
       'bookings.cancelled': 'Cancelled',
       'bookings.rejected': 'Declined',
       'bookings.noShow': 'No-show',
+      'bookings.expired': 'Expired',
       'saved.eyebrow': 'Favorites',
       'saved.title': 'Saved pitches',
       // Owner
@@ -236,6 +237,7 @@ class AppL10n {
       'bookings.cancelled': 'Annulées',
       'bookings.rejected': 'Refusées',
       'bookings.noShow': 'Absence',
+      'bookings.expired': 'Expirées',
       'saved.eyebrow': 'Favoris',
       'saved.title': 'Terrains favoris',
       // Owner
@@ -366,6 +368,7 @@ class AppL10n {
       'bookings.cancelled': 'الملغاة',
       'bookings.rejected': 'مرفوضة',
       'bookings.noShow': 'غياب',
+      'bookings.expired': 'منتهية',
       'saved.eyebrow': 'المفضلة',
       'saved.title': 'الملاعب المحفوظة',
       // Owner

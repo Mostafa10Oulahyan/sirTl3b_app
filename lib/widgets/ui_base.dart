@@ -647,6 +647,12 @@ class StatusBadge extends StatelessWidget {
           fg: AppColors.bad,
           border: AppColors.bad.withValues(alpha: 0.25),
         ),
+      'expired' => (
+          label: 'Expired',
+          bg: Colors.white.withValues(alpha: 0.06),
+          fg: AppColors.muted,
+          border: AppColors.warn.withValues(alpha: 0.25),
+        ),
       'published' => (
           label: 'Live',
           bg: AppColors.lime.withValues(alpha: 0.12),

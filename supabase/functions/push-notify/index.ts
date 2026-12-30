@@ -1,15 +1,16 @@
 // Supabase Edge Function: `push-notify`
 // Dispatches real Firebase Cloud Messaging (FCM HTTP v1) push notifications to
-// a user's registered devices in `public.user_devices` using the dedicated
+// registered devices in `public.user_devices` using the dedicated
 // `sirtl3b_notifications` channel & `notif_ping` sound (separate from voice calls).
 //
-// Can be triggered in TWO ways:
-//   1. Supabase Database Webhook on `public.notifications` INSERT (recommended!
-//      automatically sends a push notification whenever ANY booking request,
-//      confirmation, cancellation, check-in, or review creates a row in
-//      `public.notifications`, even when the owner/player has closed the app).
-//   2. Direct authenticated POST `{ recipient_user_id, title, body, type, booking_id }`
-//      from the Flutter client (verified via Clerk JWT).
+// Supports THREE invocation modes:
+//   1. Direct Flutter POST `{ recipient_user_id, title, body, type, booking_id }`
+//      -> pushes directly to that player/user's devices (iOS + Android).
+//   2. Direct Flutter POST `{ tenant_id, title, body, type, booking_id }`
+//      -> pushes to all active venue Owner / Manager / Receptionist members of
+//         that tenant (excluding the caller so senders never push themselves).
+//   3. Supabase Database Webhook on `public.notifications` INSERT
+//      -> automatically pushes to `record.recipient_id`.
 //
 // Required Edge Function Secrets:
 //   - SUPABASE_URL
@@ -18,7 +19,7 @@
 //   - FIREBASE_CLIENT_EMAIL
 //   - FIREBASE_PRIVATE_KEY
 // Optional:
-//   - CLERK_FRONTEND_API_DOMAIN (for direct authenticated Flutter invocations)
+//   - CLERK_FRONTEND_API_DOMAIN (used to resolve caller identity so senders aren't self-pushed)
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { verifyClerkSessionJwt } from "../_shared/clerk.ts";
@@ -129,15 +130,18 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: "INVALID_JSON" }, 400);
   }
 
-  // Detect whether this is a Supabase Database Webhook payload (`table: "notifications"`)
-  // or a direct authenticated invocation from Flutter.
+  const admin = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
   const isDbWebhook =
     rawBody.table === "notifications" &&
     rawBody.type === "INSERT" &&
     typeof rawBody.record === "object" &&
     rawBody.record !== null;
 
-  let recipientUserId = "";
+  const recipientIds = new Set<string>();
+  let callerClerkUserId = "";
   let title = "SIR TL3B";
   let body = "";
   let notifType = "announcement";
@@ -145,7 +149,8 @@ Deno.serve(async (req: Request) => {
 
   if (isDbWebhook) {
     const rec = rawBody.record as Record<string, unknown>;
-    recipientUserId = String(rec.recipient_id ?? rec.user_id ?? "").trim();
+    const rid = String(rec.recipient_id ?? rec.user_id ?? "").trim();
+    if (rid) recipientIds.add(rid);
     title = String(rec.title ?? "SIR TL3B").trim() || "SIR TL3B";
     body = String(rec.body ?? "").trim();
     notifType = String(rec.type ?? "announcement").trim();
@@ -155,60 +160,99 @@ Deno.serve(async (req: Request) => {
     const authHeader = req.headers.get("Authorization") ?? "";
     if (clerkDomain && authHeader.startsWith("Bearer ")) {
       try {
-        await verifyClerkSessionJwt(
+        const verified = await verifyClerkSessionJwt(
           authHeader.slice("Bearer ".length).trim(),
           clerkDomain,
         );
+        callerClerkUserId = verified.sub;
       } catch (err) {
         return jsonResponse({ error: "INVALID_CLERK_TOKEN", detail: String(err) }, 401);
       }
     }
-    recipientUserId = String(rawBody.recipient_user_id ?? "").trim();
+
+    const rid = String(rawBody.recipient_user_id ?? "").trim();
+    if (rid) recipientIds.add(rid);
+
+    const tenantId = String(rawBody.tenant_id ?? "").trim();
+    if (tenantId) {
+      const { data: members } = await admin
+        .from("tenant_members")
+        .select("user_id, role")
+        .eq("tenant_id", tenantId)
+        .eq("status", "active");
+      for (const m of members ?? []) {
+        const uid = String(m.user_id ?? "").trim();
+        if (uid) recipientIds.add(uid);
+      }
+      // Also include tenant owner_user_id directly in case not duplicated in members.
+      const { data: tenantRow } = await admin
+        .from("tenants")
+        .select("owner_user_id")
+        .eq("id", tenantId)
+        .maybeSingle();
+      const ownerUid = String(tenantRow?.owner_user_id ?? "").trim();
+      if (ownerUid) recipientIds.add(ownerUid);
+    }
+
+    // Exclude the caller when sending to a tenant so senders don't self-notify.
+    if (callerClerkUserId && tenantId && !rid) {
+      const { data: callerProf } = await admin
+        .from("profiles")
+        .select("id")
+        .eq("clerk_user_id", callerClerkUserId)
+        .maybeSingle();
+      const callerProfileId = String(callerProf?.id ?? "").trim();
+      if (callerProfileId && recipientIds.size > 1) {
+        recipientIds.delete(callerProfileId);
+      }
+    }
+
     title = String(rawBody.title ?? "SIR TL3B").trim() || "SIR TL3B";
     body = String(rawBody.body ?? "").trim();
     notifType = String(rawBody.type ?? "announcement").trim();
     bookingId = String(rawBody.booking_id ?? "").trim();
   }
 
-  if (!recipientUserId) {
+  if (recipientIds.size === 0) {
     return jsonResponse({ pushed: 0, reason: "NO_RECIPIENT" });
   }
   if (!fbProject || !fbEmail || !fbKey) {
     return jsonResponse({ pushed: 0, reason: "FCM_SECRETS_NOT_SET" });
   }
 
-  const admin = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  const idList = Array.from(recipientIds);
+  const { data: profiles } = await admin
+    .from("profiles")
+    .select("id, clerk_user_id")
+    .in("id", idList);
 
-  const { data: devicesByProfile } = await admin
+  const clerkIds = (profiles ?? [])
+    .map((p: { clerk_user_id?: string }) => String(p.clerk_user_id ?? "").trim())
+    .filter((x: string) => x.length > 0);
+
+  const devicesByToken = new Map<string, { id: string; fcm_token: string }>();
+
+  const { data: byProfile } = await admin
     .from("user_devices")
     .select("id, fcm_token")
-    .eq("profile_id", recipientUserId)
+    .in("profile_id", idList)
     .eq("is_active", true);
+  for (const d of byProfile ?? []) {
+    if (d.fcm_token) devicesByToken.set(String(d.fcm_token), d);
+  }
 
-  let devices = devicesByProfile ?? [];
-  if (devices.length === 0) {
-    const { data: profile } = await admin
-      .from("profiles")
-      .select("clerk_user_id")
-      .eq("id", recipientUserId)
-      .maybeSingle();
-
-    const clerkUserId = String(profile?.clerk_user_id ?? "").trim();
-    if (clerkUserId) {
-      const { data: devicesByClerk } = await admin
-        .from("user_devices")
-        .select("id, fcm_token")
-        .eq("clerk_user_id", clerkUserId)
-        .eq("is_active", true);
-      devices = devicesByClerk ?? [];
+  if (clerkIds.length > 0) {
+    const { data: byClerk } = await admin
+      .from("user_devices")
+      .select("id, fcm_token")
+      .in("clerk_user_id", clerkIds)
+      .eq("is_active", true);
+    for (const d of byClerk ?? []) {
+      if (d.fcm_token) devicesByToken.set(String(d.fcm_token), d);
     }
   }
 
-  const validDevices = devices.filter(
-    (d: { fcm_token?: string }) => Boolean(d.fcm_token),
-  );
+  const validDevices = Array.from(devicesByToken.values());
   if (validDevices.length === 0) {
     return jsonResponse({ pushed: 0, reason: "NO_ACTIVE_DEVICES" });
   }
@@ -241,12 +285,14 @@ Deno.serve(async (req: Request) => {
                 channel_id: "sirtl3b_notifications",
                 sound: "notif_ping",
                 default_sound: false,
+                notification_priority: "PRIORITY_HIGH",
               },
             },
             apns: {
               headers: { "apns-priority": "10", "apns-push-type": "alert" },
               payload: {
                 aps: {
+                  alert: { title, body },
                   sound: "notif_ping.wav",
                   "interruption-level": "active",
                 },
@@ -269,5 +315,5 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  return jsonResponse({ pushed });
+  return jsonResponse({ pushed, recipients: idList.length });
 });

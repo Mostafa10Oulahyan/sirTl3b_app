@@ -650,6 +650,13 @@ class _RequestsTabState extends State<RequestsTab> {
         'No-show',
         allVenueBookings.where((b) => b.status == BookingStatus.noShow).length,
       ),
+      (
+        BookingStatus.expired.key,
+        'Expired',
+        allVenueBookings
+            .where((b) => b.status == BookingStatus.expired)
+            .length,
+      ),
     ];
 
     return Screen(

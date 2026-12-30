@@ -25,27 +25,92 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
   bool _more = false;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(context.read<AppStore>().loadReviewsForPitch(widget.id));
+    });
+  }
+
+  void _openReviewsSheet(BuildContext context, AppStore s, Pitch p) {
+    unawaited(s.loadReviewsForPitch(widget.id, forceRefresh: true));
+    showPgSheet(
+      context: context,
+      title: 'Reviews · ${p.name}',
+      builder: (sheetCtx) {
+        final liveStore = sheetCtx.watch<AppStore>();
+        final liveReviews = liveStore.reviews
+            .where((r) => r.pitchId == widget.id && !r.flagged)
+            .toList();
+        final loading = liveStore.isReviewsLoading(widget.id);
+        if (loading && liveReviews.isEmpty) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 28),
+            child: Center(
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: AppColors.lime,
+              ),
+            ),
+          );
+        }
+        if (liveReviews.isEmpty) {
+          return const EmptyState(
+            icon: LucideIcons.star,
+            title: 'No written reviews yet',
+            body:
+                'Verified players can leave a review after completing a match at this pitch.',
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final r in liveReviews) ...[
+              ReviewItem(r: r),
+              const SizedBox(height: 10),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final s = context.watch<AppStore>();
     final p = s.pitchById(widget.id);
     final list = s.reviews
         .where((r) => r.pitchId == widget.id && !r.flagged)
         .toList();
+    final reviewsLoading = s.isReviewsLoading(widget.id);
+    final reviewTotal = list.isNotEmpty ? list.length : p.reviewCount;
+    final avgRating = list.isNotEmpty
+        ? list.fold<int>(0, (sum, r) => sum + r.rating) / list.length
+        : p.rating;
     final today = dayKey(0);
+    final tomorrow = addDays(today, 1);
     final todayHours = s.dayHours(widget.id, today);
-    final todaySlots = s
-        .slotsFor(widget.id, today)
-        .where((t) => s.slotState(widget.id, today, t) != SlotState.past)
-        .toList();
+    final tomorrowHours = s.dayHours(widget.id, tomorrow);
+    final isToday24h =
+        !todayHours.closed && todayHours.open == 0 && todayHours.close == 1440;
+    final todaySlots = <({String date, String time, bool nextDay})>[
+      for (final t in s
+          .slotsFor(widget.id, today)
+          .where((t) => s.slotState(widget.id, today, t) != SlotState.past))
+        (date: today, time: t, nextDay: false),
+      if (isToday24h && !tomorrowHours.closed && tomorrowHours.open == 0)
+        for (final t in s
+            .slotsFor(widget.id, tomorrow)
+            .where((t) => hourOf(t) < 6))
+          (date: tomorrow, time: t, nextDay: true),
+    ];
     final dist = [5, 4, 3, 2, 1].map((star) {
-      final base = star == 5
-          ? 0.72
-          : star == 4
-              ? 0.2
-              : star == 3
-                  ? 0.05
-                  : 0.015;
-      return (s: star, pct: (base * 100 * (p.rating / 4.8)).roundToDouble());
+      if (list.isNotEmpty) {
+        final count = list.where((r) => r.rating == star).length;
+        return (s: star, pct: (count / list.length) * 100);
+      }
+      return (s: star, pct: 0.0);
     }).toList();
     final fav = s.favorites.contains(widget.id);
 
@@ -240,7 +305,14 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                 spacing: 8,
                 runSpacing: 4,
                 children: [
-                  Rating(value: p.rating, count: p.reviewCount, large: true),
+                  GestureDetector(
+                    onTap: () => _openReviewsSheet(context, s, p),
+                    child: Rating(
+                      value: avgRating,
+                      count: reviewTotal,
+                      large: true,
+                    ),
+                  ),
                   const Text('·', style: TextStyle(color: AppColors.muted)),
                   Row(
                     mainAxisSize: MainAxisSize.min,
@@ -287,7 +359,9 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                       'Today',
                       todayHours.closed
                           ? 'Closed'
-                          : '${fromMin(todayHours.open)}–${fromMin(todayHours.close)}',
+                          : isToday24h
+                              ? 'Open 24/7'
+                              : '${fromMin(todayHours.open)}–${fromMin(todayHours.close)}',
                     ),
                     Container(width: 1, height: 42, color: AppColors.line),
                     _fact(LucideIcons.wallet, 'Payment', 'At venue'),
@@ -394,13 +468,14 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                 child: Column(
                   children: [
                     InfoRow(
-                      label: Text('Off-peak · before ${p.peakFrom}:00'),
+                      label: const Text('Off-peak · Standard hours'),
                       value: Text('${p.price} DH / h'),
                     ),
-                    InfoRow(
-                      label: Text('Peak · from ${p.peakFrom}:00'),
-                      value: Text('${p.peakPrice} DH / h'),
-                    ),
+                    if (p.effectivePeakHours.isNotEmpty)
+                      InfoRow(
+                        label: Text('Peak · ${formatPeakHoursSummary(p)}'),
+                        value: Text('${p.peakPrice} DH / h'),
+                      ),
                     InfoRow(
                       label: const Text('Weekends'),
                       value: Text('${p.weekendPrice} DH / h'),
@@ -473,19 +548,19 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                     itemCount: todaySlots.length,
                     separatorBuilder: (_, _) => const SizedBox(width: 8),
                     itemBuilder: (_, i) {
-                      final t = todaySlots[i];
-                      final st = s.slotState(widget.id, today, t);
+                      final slot = todaySlots[i];
+                      final st = s.slotState(widget.id, slot.date, slot.time);
                       final ok = st == SlotState.available;
                       return GestureDetector(
                         onTap: ok
                             ? () => widget.ctx.nav.push('availability', {
                                   'id': widget.id,
-                                  'time': t,
-                                  'date': today,
+                                  'time': slot.time,
+                                  'date': slot.date,
                                 })
                             : null,
                         child: Container(
-                          width: 76,
+                          width: 78,
                           decoration: BoxDecoration(
                             color: ok
                                 ? AppColors.surface
@@ -499,9 +574,9 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Text(
-                                t,
+                                slot.nextDay ? '${slot.time} +1d' : slot.time,
                                 style: TextStyle(
-                                  fontSize: 14,
+                                  fontSize: slot.nextDay ? 12.5 : 14,
                                   fontWeight: FontWeight.w600,
                                   color: ok
                                       ? AppColors.fg
@@ -513,7 +588,7 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                               ),
                               Text(
                                 ok
-                                    ? '${hourlyPrice(p, today, t)} DH'
+                                    ? '${hourlyPrice(p, slot.date, slot.time)} DH'
                                     : st == SlotState.blocked
                                         ? 'Closed'
                                         : 'Booked',
@@ -532,13 +607,40 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                   ),
                 ),
               const SizedBox(height: 28),
-              const Text(
-                'Ratings & reviews',
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.fg,
-                ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Ratings & reviews',
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.fg,
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () => _openReviewsSheet(context, s, p),
+                    child: Row(
+                      children: [
+                        Text(
+                          reviewTotal > 0
+                              ? 'See all ($reviewTotal)'
+                              : 'See reviews',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.lime,
+                          ),
+                        ),
+                        const Icon(
+                          LucideIcons.chevronRight,
+                          size: 15,
+                          color: AppColors.lime,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
               PgCard(
@@ -548,17 +650,17 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                     Column(
                       children: [
                         Text(
-                          p.rating > 0 ? p.rating.toStringAsFixed(1) : '–',
+                          avgRating > 0 ? avgRating.toStringAsFixed(1) : '–',
                           style: const TextStyle(
                             fontSize: 36,
                             fontWeight: FontWeight.w600,
                             color: AppColors.fg,
                           ),
                         ),
-                        Rating(value: p.rating),
+                        Rating(value: avgRating),
                         const SizedBox(height: 4),
                         Text(
-                          '${p.reviewCount} reviews',
+                          '$reviewTotal ${reviewTotal == 1 ? 'review' : 'reviews'}',
                           style: const TextStyle(
                             fontSize: 12,
                             color: AppColors.muted,
@@ -602,27 +704,41 @@ class _PitchDetailsScreenState extends State<PitchDetailsScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              for (final r in list.take(2)) ...[
-                ReviewItem(r: r),
-                const SizedBox(height: 10),
-              ],
-              if (list.length > 2)
+              if (reviewsLoading && list.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Center(
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: AppColors.lime,
+                    ),
+                  ),
+                )
+              else if (list.isNotEmpty) ...[
+                for (final r in list.take(3)) ...[
+                  ReviewItem(r: r),
+                  const SizedBox(height: 10),
+                ],
                 PgButton(
                   variant: PgButtonVariant.outline,
                   full: true,
-                  onPressed: () => showPgSheet(
-                    context: context,
-                    title: '${list.length} reviews',
-                    builder: (_) => Column(
-                      children: [
-                        for (final r in list) ...[
-                          ReviewItem(r: r),
-                          const SizedBox(height: 10),
-                        ],
-                      ],
-                    ),
+                  icon: LucideIcons.messageSquare,
+                  onPressed: () => _openReviewsSheet(context, s, p),
+                  child: Text(
+                    'View all ${list.length} ${list.length == 1 ? 'review' : 'reviews'}',
                   ),
-                  child: Text('See all ${list.length} reviews'),
+                ),
+              ] else
+                PgButton(
+                  variant: PgButtonVariant.outline,
+                  full: true,
+                  icon: LucideIcons.star,
+                  onPressed: () => _openReviewsSheet(context, s, p),
+                  child: Text(
+                    reviewTotal > 0
+                        ? 'Load $reviewTotal ${reviewTotal == 1 ? 'review' : 'reviews'}'
+                        : 'No reviews yet · View details',
+                  ),
                 ),
               const SizedBox(height: 28),
               const Text(
@@ -842,6 +958,7 @@ class AvailabilityScreen extends StatefulWidget {
 
 class _AvailabilityScreenState extends State<AvailabilityScreen> {
   late String _date;
+  String? _selectedSlotDate;
   String _duration = '60';
   String? _time;
 
@@ -850,6 +967,16 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
     super.initState();
     _date = widget.initDate ?? dayKey(0);
     _time = widget.initTime;
+    _selectedSlotDate = widget.initTime != null ? _date : null;
+  }
+
+  /// Returns the consecutive second-hour `(date, time)` covered by a 2h booking.
+  ({String date, String time})? _nextHourOf(String slotDate, String slotTime) {
+    final h = hourOf(slotTime) + 1;
+    if (h >= 24) {
+      return (date: addDays(slotDate, 1), time: '00:00');
+    }
+    return (date: slotDate, time: '${h.toString().padLeft(2, '0')}:00');
   }
 
   @override
@@ -857,14 +984,29 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
     final s = context.watch<AppStore>();
     final p = s.pitchById(widget.id);
     final dur = int.parse(_duration);
+    final is2h = dur == 120;
     final hrs = s.dayHours(widget.id, _date);
+    final isDay24h = !hrs.closed && hrs.open == 0 && hrs.close == 1440;
+    final tomorrowDate = addDays(_date, 1);
+    final tomorrowHrs = s.dayHours(widget.id, tomorrowDate);
+    final includeAfterMidnight =
+        _date == dayKey(0) &&
+        isDay24h &&
+        !tomorrowHrs.closed &&
+        tomorrowHrs.open == 0;
 
-    final states = s
-        .slotsFor(widget.id, _date)
-        .where((t) => s.slotState(widget.id, _date, t) != SlotState.past)
-        .map((t) {
-      final st = s.slotState(widget.id, _date, t);
-      final price = hourlyPrice(p, _date, t);
+    final effectiveDate = _selectedSlotDate ?? _date;
+    final secondHour =
+        (is2h && _time != null) ? _nextHourOf(effectiveDate, _time!) : null;
+
+    ({String date, String t, SlotVisual v, int price, bool afterMidnight})
+        buildEntry(String slotDate, String t, {required bool afterMidnight}) {
+      final st = s.slotState(widget.id, slotDate, t);
+      final price = bookingTotalPrice(p, slotDate, t, dur);
+      final isSelectedStart = _time == t && effectiveDate == slotDate;
+      final isSelectedSecond = secondHour != null &&
+          secondHour.date == slotDate &&
+          secondHour.time == t;
       SlotVisual v;
       if (st == SlotState.closed) {
         v = SlotVisual.unavailable;
@@ -872,38 +1014,75 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
         v = SlotVisual.booked;
       } else if (st == SlotState.blocked) {
         v = SlotVisual.blocked;
-      } else if (!s.canBook(widget.id, _date, t, dur)) {
+      } else if (isSelectedStart) {
+        v = is2h ? SlotVisual.selected2h : SlotVisual.selected;
+      } else if (isSelectedSecond) {
+        v = SlotVisual.selected2hNext;
+      } else if (!s.canBook(widget.id, slotDate, t, dur)) {
         v = SlotVisual.unavailable;
-      } else if (_time == t) {
-        v = SlotVisual.selected;
-      } else if (isPeak(p, _date, t)) {
+      } else if (isPeak(p, slotDate, t)) {
         v = SlotVisual.peak;
       } else {
         v = SlotVisual.available;
       }
-      return (t: t, v: v, price: price);
-    }).toList();
+      return (
+        date: slotDate,
+        t: t,
+        v: v,
+        price: price,
+        afterMidnight: afterMidnight,
+      );
+    }
+
+    final states = <({
+      String date,
+      String t,
+      SlotVisual v,
+      int price,
+      bool afterMidnight,
+    })>[
+      for (final t in s
+          .slotsFor(widget.id, _date)
+          .where((t) => s.slotState(widget.id, _date, t) != SlotState.past))
+        buildEntry(_date, t, afterMidnight: false),
+      if (includeAfterMidnight)
+        for (final t in s
+            .slotsFor(widget.id, tomorrowDate)
+            .where((t) => hourOf(t) < 6))
+          buildEntry(tomorrowDate, t, afterMidnight: true),
+    ];
 
     final valid = _time != null &&
-        states.any((e) => e.t == _time && e.v == SlotVisual.selected);
+        states.any(
+          (e) =>
+              e.date == effectiveDate &&
+              e.t == _time &&
+              (e.v == SlotVisual.selected || e.v == SlotVisual.selected2h),
+        );
     final total =
-        _time != null ? (hourlyPrice(p, _date, _time!) * (dur / 60)).round() : 0;
-    final anyFree = states.any((e) =>
-        e.v == SlotVisual.available ||
-        e.v == SlotVisual.peak ||
-        e.v == SlotVisual.selected);
+        valid ? bookingTotalPrice(p, effectiveDate, _time!, dur) : 0;
+    final anyFree = states.any(
+      (e) =>
+          e.v == SlotVisual.available ||
+          e.v == SlotVisual.peak ||
+          e.v == SlotVisual.selected ||
+          e.v == SlotVisual.selected2h,
+    );
     const periods = [
-      ('Late night', 0, 6),
-      ('Morning', 6, 12),
-      ('Afternoon', 12, 17),
-      ('Evening', 17, 24),
+      ('Late night (00:00–05:00)', 0, 6),
+      ('Morning (06:00–11:00)', 6, 12),
+      ('Afternoon (12:00–16:00)', 12, 17),
+      ('Evening (17:00–23:00)', 17, 24),
     ];
+    final afterMidnightGroup =
+        states.where((e) => e.afterMidnight).toList();
 
     void nextDay() {
       final nxt = addDays(_date, 1);
       final maxD = dayKey(13);
       setState(() {
         _date = nxt.compareTo(maxD) > 0 ? maxD : nxt;
+        _selectedSlotDate = null;
         _time = null;
       });
     }
@@ -918,18 +1097,53 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    valid
-                        ? '${relDay(_date)} · $_time–${endTime(_time!, dur)}'
-                        : 'Select a time slot',
-                    style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          valid
+                              ? '${relDay(effectiveDate)} · $_time–${endTime(_time!, dur)}'
+                              : 'Select a time slot',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ),
+                      if (valid && is2h) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.sky.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: AppColors.sky.withValues(alpha: 0.5),
+                            ),
+                          ),
+                          child: const Text(
+                            '2h',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.sky,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                   Text(
                     valid ? fmtDH(total) : '—',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.w600,
-                      color: AppColors.fg,
+                      color: valid && is2h ? AppColors.sky : AppColors.fg,
                     ),
                   ),
                 ],
@@ -942,7 +1156,7 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
                 onPressed: valid
                     ? () => widget.ctx.nav.push('checkout', {
                           'id': widget.id,
-                          'date': _date,
+                          'date': effectiveDate,
                           'time': _time!,
                           'duration': dur,
                           'price': total,
@@ -984,6 +1198,7 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
           value: _date,
           onChanged: (d) => setState(() {
             _date = d;
+            _selectedSlotDate = null;
             _time = null;
           }),
         ),
@@ -992,25 +1207,138 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Duration',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.fg,
-                ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Duration',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.fg,
+                    ),
+                  ),
+                  Text(
+                    is2h
+                        ? 'Reserves 2 consecutive hours'
+                        : 'Standard 1-hour match',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: is2h ? AppColors.sky : AppColors.muted,
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 10),
-              Segmented<String>(
-                value: _duration,
-                onChanged: (v) => setState(() {
-                  _duration = v;
-                  _time = null;
-                }),
-                options: const [
-                  SegmentedOption(value: '60', label: Text('60 min')),
-                  SegmentedOption(value: '90', label: Text('90 min')),
-                  SegmentedOption(value: '120', label: Text('2 hours')),
+              Row(
+                children: [
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => setState(() {
+                        _duration = '60';
+                        _selectedSlotDate = null;
+                        _time = null;
+                      }),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        height: 46,
+                        decoration: BoxDecoration(
+                          color: !is2h
+                              ? AppColors.lime.withValues(alpha: 0.16)
+                              : AppColors.surface,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: !is2h ? AppColors.lime : AppColors.line,
+                            width: !is2h ? 1.5 : 1,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              LucideIcons.clock,
+                              size: 16,
+                              color: !is2h ? AppColors.lime : AppColors.muted,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '1h',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: !is2h ? AppColors.lime : AppColors.fg,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => setState(() {
+                        _duration = '120';
+                        _selectedSlotDate = null;
+                        _time = null;
+                      }),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        height: 46,
+                        decoration: BoxDecoration(
+                          color: is2h
+                              ? AppColors.sky.withValues(alpha: 0.18)
+                              : AppColors.surface,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: is2h ? AppColors.sky : AppColors.line,
+                            width: is2h ? 1.5 : 1,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              LucideIcons.timer,
+                              size: 16,
+                              color: is2h ? AppColors.sky : AppColors.muted,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '2h',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: is2h ? AppColors.sky : AppColors.fg,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: is2h
+                                    ? AppColors.sky
+                                    : Colors.white.withValues(alpha: 0.08),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '2× slots',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: is2h ? AppColors.ink : AppColors.muted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ],
@@ -1037,8 +1365,8 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
                     child: Text(
                       hrs.closed
                           ? 'Closed'
-                          : (hrs.open == 0 && hrs.close == 1440)
-                              ? 'Open 24h (00:00 – 24:00)'
+                          : isDay24h
+                              ? 'Open 24/7 (00:00 – 24:00)'
                               : 'Open ${fromMin(hrs.open)} – ${fromMin(hrs.close)}',
                       textAlign: TextAlign.right,
                       maxLines: 1,
@@ -1062,7 +1390,10 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
                     'Peak',
                     border: AppColors.warn.withValues(alpha: 0.4),
                   ),
-                  _legend(AppColors.lime, 'Selected'),
+                  _legend(
+                    is2h ? AppColors.sky : AppColors.lime,
+                    is2h ? 'Selected (2h)' : 'Selected',
+                  ),
                   _legend(Colors.white.withValues(alpha: 0.1), 'Booked'),
                   _legend(
                     Colors.white.withValues(alpha: 0.04),
@@ -1090,9 +1421,12 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
                     for (final period in periods)
                       () {
                         final group = states
-                            .where((e) =>
-                                hourOf(e.t) >= period.$2 &&
-                                hourOf(e.t) < period.$3)
+                            .where(
+                              (e) =>
+                                  !e.afterMidnight &&
+                                  hourOf(e.t) >= period.$2 &&
+                                  hourOf(e.t) < period.$3,
+                            )
                             .toList();
                         if (group.isEmpty) return const SizedBox.shrink();
                         return Padding(
@@ -1123,8 +1457,14 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
                                       time: item.t,
                                       price: item.price,
                                       state: item.v,
-                                      onTap: () =>
-                                          setState(() => _time = item.t),
+                                      subtitleOverride:
+                                          item.v == SlotVisual.selected2h
+                                              ? '2h · ${fmtDH(item.price)}'
+                                              : null,
+                                      onTap: () => setState(() {
+                                        _selectedSlotDate = item.date;
+                                        _time = item.t;
+                                      }),
                                     ),
                                 ],
                               ),
@@ -1132,6 +1472,49 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
                           ),
                         );
                       }(),
+                    if (afterMidnightGroup.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'AFTER MIDNIGHT (${fmtDateShort(tomorrowDate).toUpperCase()})',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 0.8,
+                                color: AppColors.lime,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            GridView.count(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              crossAxisCount: 3,
+                              mainAxisSpacing: 8,
+                              crossAxisSpacing: 8,
+                              childAspectRatio: 1.55,
+                              children: [
+                                for (final item in afterMidnightGroup)
+                                  SlotChip(
+                                    time: item.t,
+                                    price: item.price,
+                                    state: item.v,
+                                    subtitleOverride:
+                                        item.v == SlotVisual.selected2h
+                                            ? '2h · ${fmtDH(item.price)}'
+                                            : null,
+                                    onTap: () => setState(() {
+                                      _selectedSlotDate = item.date;
+                                      _time = item.t;
+                                    }),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
                   ],
                 )
               else
@@ -1140,7 +1523,7 @@ class _AvailabilityScreenState extends State<AvailabilityScreen> {
                     icon: LucideIcons.calendarDays,
                     title: 'Fully booked',
                     body:
-                        'No $dur-minute slots left on ${relDay(_date).toLowerCase()}. Try the next day.',
+                        'No ${is2h ? '2-hour' : '1-hour'} slots left on ${relDay(_date).toLowerCase()}. Try the next day.',
                     action: 'Next day',
                     onAction: nextDay,
                   ),

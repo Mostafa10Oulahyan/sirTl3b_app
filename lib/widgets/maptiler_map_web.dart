@@ -186,13 +186,6 @@ class _WebMapTilerViewState extends State<_WebMapTilerView> {
 
   void _initJsMap() {
     if (_created || !mounted) return;
-    if (!Env.hasMapTilerConfig) {
-      setState(() {
-        _loading = false;
-        _error = 'MAPTILER_API_KEY is not configured in env/maps.env.';
-      });
-      return;
-    }
 
     _created = _jsMapCreate(
       _containerId,

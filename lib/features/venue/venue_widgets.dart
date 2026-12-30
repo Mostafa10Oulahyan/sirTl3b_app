@@ -61,7 +61,8 @@ class VenueBookingRow extends StatelessWidget {
       BookingStatus.confirmed => AppColors.lime,
       BookingStatus.checkedIn => AppColors.sky,
       BookingStatus.completed => AppColors.ok,
-      BookingStatus.cancelled => Colors.white.withValues(alpha: 0.2),
+      BookingStatus.cancelled || BookingStatus.expired =>
+        Colors.white.withValues(alpha: 0.2),
       BookingStatus.rejected || BookingStatus.noShow => AppColors.bad,
     };
 
@@ -720,11 +721,11 @@ class _WalkInFormState extends State<WalkInForm> {
     final p = s.pitchById(pitchId);
     final durMin = int.parse(_dur);
     final auto =
-        _time != null ? hourlyPrice(p, _date, _time!) * (durMin ~/ 60) : 0;
+        _time != null ? bookingTotalPrice(p, _date, _time!, durMin) : 0;
     final price = _priceOverride ?? auto;
     final free = s
         .slotsFor(pitchId, _date)
-        .where((t) => s.slotState(pitchId, _date, t) == SlotState.available)
+        .where((t) => s.canBook(pitchId, _date, t, durMin))
         .toList();
     final hrs = s.dayHours(pitchId, _date);
 
@@ -915,12 +916,16 @@ class _WalkInFormState extends State<WalkInForm> {
                               child: Container(
                                 decoration: BoxDecoration(
                                   color: _time == t
-                                      ? AppColors.lime
+                                      ? (durMin == 120
+                                          ? AppColors.sky
+                                          : AppColors.lime)
                                       : AppColors.surface,
                                   borderRadius: BorderRadius.circular(12),
                                   border: Border.all(
                                     color: _time == t
-                                        ? AppColors.lime
+                                        ? (durMin == 120
+                                            ? AppColors.sky
+                                            : AppColors.lime)
                                         : AppColors.line,
                                   ),
                                 ),
@@ -979,12 +984,12 @@ class _WalkInFormState extends State<WalkInForm> {
                       value: _dur,
                       onChanged: (val) => setState(() {
                         _dur = val;
+                        _time = null;
                         _priceOverride = null;
                       }),
                       options: const [
-                        SegmentedOption(value: '60', label: Text('60 min')),
-                        SegmentedOption(value: '90', label: Text('90 min')),
-                        SegmentedOption(value: '120', label: Text('2 h')),
+                        SegmentedOption(value: '60', label: Text('1h')),
+                        SegmentedOption(value: '120', label: Text('2h')),
                       ],
                     ),
                   ],

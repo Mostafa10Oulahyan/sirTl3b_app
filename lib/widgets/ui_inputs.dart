@@ -688,6 +688,8 @@ enum SlotVisual {
   available,
   peak,
   selected,
+  selected2h,
+  selected2hNext,
   booked,
   unavailable,
   pending,
@@ -700,12 +702,14 @@ class SlotChip extends StatelessWidget {
     required this.time,
     this.price,
     required this.state,
+    this.subtitleOverride,
     this.onTap,
   });
 
   final String time;
   final int? price;
   final SlotVisual state;
+  final String? subtitleOverride;
   final VoidCallback? onTap;
 
   @override
@@ -736,7 +740,17 @@ class SlotChip extends StatelessWidget {
         bg = AppColors.lime;
         border = AppColors.lime;
         titleColor = AppColors.ink;
-        subColor = AppColors.ink.withValues(alpha: 0.7);
+        subColor = AppColors.ink.withValues(alpha: 0.72);
+      case SlotVisual.selected2h:
+        bg = AppColors.sky;
+        border = AppColors.sky;
+        titleColor = AppColors.ink;
+        subColor = AppColors.ink.withValues(alpha: 0.78);
+      case SlotVisual.selected2hNext:
+        bg = AppColors.sky.withValues(alpha: 0.22);
+        border = AppColors.sky;
+        titleColor = AppColors.sky;
+        subColor = AppColors.sky.withValues(alpha: 0.9);
       case SlotVisual.booked:
       case SlotVisual.pending:
         bg = Colors.white.withValues(alpha: 0.03);
@@ -755,21 +769,30 @@ class SlotChip extends StatelessWidget {
         subColor = AppColors.muted.withValues(alpha: 0.4);
     }
 
-    final sub = switch (state) {
-      SlotVisual.booked || SlotVisual.pending => 'Booked',
-      SlotVisual.blocked => 'Closed',
-      SlotVisual.unavailable => 'Unavailable',
-      _ => price != null ? fmtDH(price!) : '',
-    };
+    final sub = subtitleOverride ??
+        switch (state) {
+          SlotVisual.booked || SlotVisual.pending => 'Booked',
+          SlotVisual.blocked => 'Closed',
+          SlotVisual.unavailable => 'Unavailable',
+          SlotVisual.selected2hNext => '+2nd hour',
+          _ => price != null ? fmtDH(price!) : '',
+        };
 
     return GestureDetector(
       onTap: disabled ? null : onTap,
-      child: Container(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
         height: 60,
         decoration: BoxDecoration(
           color: bg,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: border),
+          border: Border.all(
+            color: border,
+            width: (state == SlotVisual.selected2h ||
+                    state == SlotVisual.selected2hNext)
+                ? 1.5
+                : 1,
+          ),
         ),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -786,7 +809,16 @@ class SlotChip extends StatelessWidget {
             if (sub.isNotEmpty)
               Text(
                 sub,
-                style: TextStyle(fontSize: 11, color: subColor),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: (state == SlotVisual.selected2h ||
+                          state == SlotVisual.selected2hNext)
+                      ? FontWeight.w600
+                      : FontWeight.w400,
+                  color: subColor,
+                ),
               ),
           ],
         ),

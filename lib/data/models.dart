@@ -22,7 +22,8 @@ enum BookingStatus {
   completed('completed'),
   cancelled('cancelled'),
   rejected('rejected'),
-  noShow('no-show');
+  noShow('no-show'),
+  expired('expired');
 
   const BookingStatus(this.key);
   final String key;

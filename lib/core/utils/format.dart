@@ -95,6 +95,30 @@ int hourlyPrice(Pitch p, String date, String time) => isWeekend(date)
     ? p.weekendPrice
     : (isPeakHourForPitch(p, time) ? p.peakPrice : p.price);
 
+/// Sums the exact hourly rate across every hour covered by a booking (handles
+/// 1h / 2h bookings, peak-boundary transitions, and midnight crossings).
+int bookingTotalPrice(
+  Pitch p,
+  String date,
+  String startTime,
+  int durationMinutes,
+) {
+  final steps = (durationMinutes / 60).ceil().clamp(1, 12);
+  var curDate = date;
+  var curHour = hourOf(startTime);
+  var total = 0;
+  for (var i = 0; i < steps; i++) {
+    final t = '${_pad2(curHour)}:00';
+    total += hourlyPrice(p, curDate, t);
+    curHour += 1;
+    if (curHour >= 24) {
+      curHour = 0;
+      curDate = addDays(curDate, 1);
+    }
+  }
+  return total;
+}
+
 /// Formats a compact summary of a pitch's peak hours (e.g. `18:00–23:00`).
 String formatPeakHoursSummary(Pitch p) {
   final hours = p.effectivePeakHours;

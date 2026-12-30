@@ -17,6 +17,7 @@ enum BookingTab {
   confirmed,
   checkedIn,
   completed,
+  expired,
   cancelled,
   rejected,
   noShow,
@@ -48,6 +49,8 @@ class MyBookingsTab extends StatelessWidget {
           mine.where((b) => b.status == BookingStatus.checkedIn).toList(),
       BookingTab.completed:
           mine.where((b) => b.status == BookingStatus.completed).toList(),
+      BookingTab.expired:
+          mine.where((b) => b.status == BookingStatus.expired).toList(),
       BookingTab.cancelled:
           mine.where((b) => b.status == BookingStatus.cancelled).toList(),
       BookingTab.rejected:
@@ -60,6 +63,7 @@ class MyBookingsTab extends StatelessWidget {
         final cmp = '${a.date}${a.time}'.compareTo('${b.date}${b.time}');
         return (tab == BookingTab.all ||
                 tab == BookingTab.completed ||
+                tab == BookingTab.expired ||
                 tab == BookingTab.cancelled ||
                 tab == BookingTab.rejected ||
                 tab == BookingTab.noShow)
@@ -87,6 +91,10 @@ class MyBookingsTab extends StatelessWidget {
       BookingTab.completed: (
         'No completed games yet',
         'Your match history will build up here.',
+      ),
+      BookingTab.expired: (
+        'No expired bookings',
+        'Bookings whose match time passed automatically expire here.',
       ),
       BookingTab.cancelled: (
         'No cancellations',
@@ -902,7 +910,15 @@ class NoticeList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppStore>();
-    final list = s.notices.where((n) => n.audience == audience).toList();
+    final isPlayerOnly = !s.canAccessRole(Role.owner) &&
+        !s.canAccessRole(Role.staff);
+    final list = s.notices
+        .where(
+          (n) =>
+              (audience == NoticeAudience.player && isPlayerOnly) ||
+              n.audience == audience,
+        )
+        .toList();
     if (list.isEmpty) {
       return const EmptyState(
         icon: LucideIcons.bell,

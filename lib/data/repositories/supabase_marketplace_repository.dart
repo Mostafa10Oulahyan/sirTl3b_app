@@ -912,6 +912,12 @@ class SupabaseMarketplaceRepository {
       );
     } catch (e) {
       final msg = e.toString().toUpperCase();
+      // Idempotent success if booking was already checked in (e.g. via QR just prior).
+      if (status == 'checked_in' &&
+          msg.contains('INVALID_STATE') &&
+          msg.contains('CHECKED_IN')) {
+        return;
+      }
       // Manual override fallback when staff checks in a player outside the
       // strict 60-minute pre-match window (or marks no-show early during testing).
       if (msg.contains('TOO_EARLY') || msg.contains('TOO_LATE')) {
@@ -926,19 +932,44 @@ class SupabaseMarketplaceRepository {
     }
   }
 
+  /// Automatically expires any booking whose match end time (`end_at`) has
+  /// already passed while still in `pending`, `confirmed`, or `checked_in`.
+  Future<void> expirePastBookings() async {
+    try {
+      await _client.rpc('expire_past_bookings');
+      return;
+    } catch (_) {
+      // Fallback when migration hasn't been applied yet: direct table update.
+    }
+    try {
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      await _client
+          .from('bookings')
+          .update({'status': 'expired', 'updated_at': nowIso})
+          .inFilter('status', ['pending', 'confirmed', 'checked_in'])
+          .lte('end_at', nowIso);
+    } catch (_) {
+      // Best-effort sweep; never block primary data load.
+    }
+  }
+
   Future<void> triggerRemotePush({
-    required String recipientUserId,
+    String? recipientUserId,
+    String? tenantId,
     required String title,
     required String body,
     String type = 'announcement',
     String? bookingId,
   }) async {
-    if (recipientUserId.trim().isEmpty) return;
+    final cleanUser = recipientUserId?.trim() ?? '';
+    final cleanTenant = tenantId?.trim() ?? '';
+    if (cleanUser.isEmpty && cleanTenant.isEmpty) return;
     try {
       await _client.functions.invoke(
         'push-notify',
         body: <String, dynamic>{
-          'recipient_user_id': recipientUserId,
+          if (cleanUser.isNotEmpty) 'recipient_user_id': cleanUser,
+          if (cleanTenant.isNotEmpty) 'tenant_id': cleanTenant,
           'title': title,
           'body': body,
           'type': type,
@@ -1011,10 +1042,20 @@ class SupabaseMarketplaceRepository {
       return first;
     } catch (e) {
       final msg = e.toString().toUpperCase();
-      // Fallback when remote DB still has the legacy 2-arg `verify_booking_qr_pin(p_qr_token, p_pin)`.
-      if (msg.contains('PGRST202') ||
+      // Fallback when remote DB still has the legacy 2-arg `verify_booking_qr_pin(p_qr_token, p_pin)`
+      // or hits the PL/pgSQL `42702` ambiguous booking_id error before the SQL fix is re-applied.
+      if (msg.contains('42702') ||
+          msg.contains('AMBIGUOUS') ||
+          msg.contains('PGRST202') ||
           msg.contains('FUNCTION') ||
           msg.contains('P_BOOKING_ID')) {
+        if (cleanQr.isNotEmpty) {
+          final fallback = await _verifyQrTokenDirectFallback(
+            qrToken: cleanQr,
+            tenantId: tenantId,
+          );
+          if (fallback != null) return fallback;
+        }
         if (cleanQr.isNotEmpty && cleanPin.isNotEmpty) {
           final raw = await _client.rpc(
             'verify_booking_qr_pin',
@@ -1023,19 +1064,12 @@ class SupabaseMarketplaceRepository {
           final rows = _asMapList(raw);
           return rows.isNotEmpty ? rows.first : _asMap(raw);
         }
-        if (cleanQr.isNotEmpty) {
-          final fallback = await _verifyQrTokenDirectFallback(
-            qrToken: cleanQr,
-            tenantId: tenantId,
-          );
-          if (fallback != null) return fallback;
-        }
         if (cleanPin.isNotEmpty) {
           return {
             'is_verified': false,
             'result': 'verification_failed',
             'message':
-                'Run the latest SQL migration (20261226183000_qr_or_pin_checkin.sql) in Supabase to enable PIN-only check-in, or scan the player QR code.',
+                'Re-run 20261226183000_qr_or_pin_checkin.sql in Supabase SQL Editor to enable PIN check-in, or scan the player QR code.',
           };
         }
       }
@@ -1234,21 +1268,83 @@ class SupabaseMarketplaceRepository {
   }
 
   Future<List<Review>> fetchPitchReviews(String pitchId) async {
-    final raw = await _client.rpc(
-      'get_pitch_reviews',
-      params: {'p_pitch_id': pitchId, 'p_limit': 50, 'p_offset': 0},
-    );
-    return _asMapList(raw).map((r) {
-      return Review(
-        id: (r['review_id'] ?? r['id'] ?? '').toString(),
-        pitchId: pitchId,
-        author: (r['player_display_name'] ?? 'Player').toString(),
-        rating: _asInt(r['rating']),
-        text: (r['comment'] ?? '').toString(),
-        at: _parseEpochMs(r['created_at']),
-        reply: r['response_body']?.toString(),
+    if (pitchId.trim().isEmpty) return const [];
+    try {
+      final raw = await _client.rpc(
+        'get_pitch_reviews',
+        params: {'p_pitch_id': pitchId, 'p_limit': 50, 'p_offset': 0},
       );
-    }).toList();
+      final mapped = _asMapList(raw).map((r) {
+        return Review(
+          id: (r['review_id'] ?? r['id'] ?? '').toString(),
+          pitchId: pitchId,
+          author: (r['player_display_name'] ?? 'Player').toString(),
+          rating: _asInt(r['rating']),
+          text: (r['comment'] ?? '').toString(),
+          at: _parseEpochMs(r['created_at']),
+          reply: r['response_body']?.toString(),
+        );
+      }).toList();
+      if (mapped.isNotEmpty) return mapped;
+    } catch (_) {
+      // Fall through to direct table query when RPC is restricted or unavailable.
+    }
+
+    try {
+      final rows = await _client
+          .from('reviews')
+          .select(
+            'id, pitch_id, player_id, rating, comment, is_visible, created_at, review_responses(body)',
+          )
+          .eq('pitch_id', pitchId)
+          .eq('is_visible', true)
+          .order('created_at', ascending: false)
+          .limit(50);
+      final list = _asMapList(rows);
+      if (list.isEmpty) return const [];
+
+      final playerIds = list
+          .map((r) => r['player_id']?.toString() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList();
+      final names = <String, String>{};
+      if (playerIds.isNotEmpty) {
+        try {
+          final profs = await _client
+              .from('profiles')
+              .select('id, display_name')
+              .inFilter('id', playerIds);
+          for (final p in _asMapList(profs)) {
+            final pid = (p['id'] ?? '').toString();
+            final dn = (p['display_name'] ?? '').toString().trim();
+            if (pid.isNotEmpty && dn.isNotEmpty) names[pid] = dn;
+          }
+        } catch (_) {}
+      }
+
+      return list.map((r) {
+        final pid = (r['player_id'] ?? '').toString();
+        final respRaw = r['review_responses'];
+        String? reply;
+        if (respRaw is List && respRaw.isNotEmpty && respRaw.first is Map) {
+          reply = (respRaw.first as Map)['body']?.toString();
+        } else if (respRaw is Map) {
+          reply = respRaw['body']?.toString();
+        }
+        return Review(
+          id: (r['id'] ?? '').toString(),
+          pitchId: pitchId,
+          author: names[pid] ?? 'Verified Player',
+          rating: _asInt(r['rating']),
+          text: (r['comment'] ?? '').toString(),
+          at: _parseEpochMs(r['created_at']),
+          reply: (reply != null && reply.trim().isNotEmpty) ? reply : null,
+        );
+      }).toList();
+    } catch (_) {
+      return const [];
+    }
   }
 
   Future<void> submitReview({
@@ -1266,7 +1362,10 @@ class SupabaseMarketplaceRepository {
     );
   }
 
-  Future<List<Notice>> fetchNotifications(String profileId) async {
+  Future<List<Notice>> fetchNotifications(
+    String profileId, {
+    Set<String> memberTenantIds = const {},
+  }) async {
     final rows = await _client
         .from('notifications')
         .select('id, tenant_id, type, title, body, data, read_at, created_at')
@@ -1274,14 +1373,34 @@ class SupabaseMarketplaceRepository {
         .order('created_at', ascending: false)
         .limit(60);
 
+    const ownerTypes = <String>{
+      'booking_requested',
+      'new_review',
+      'booking_no_show_disputed',
+      'staff_invitation',
+      'tenant_member_joined',
+      'subscription_trial_ending',
+      'subscription_past_due',
+      'pitch_approved',
+      'pitch_rejected',
+    };
+
     return _asMapList(rows).map((r) {
       final data = r['data'] is Map ? r['data'] as Map : const {};
+      final rawType = (r['type'] ?? '').toString().trim().toLowerCase();
+      final tenantId = r['tenant_id']?.toString() ?? '';
+      final isOwnerCancel = rawType == 'booking_cancelled' &&
+          (data['cancelled_by']?.toString() == 'player' ||
+              (tenantId.isNotEmpty &&
+                  memberTenantIds.contains(tenantId) &&
+                  data['player_id']?.toString() != profileId));
+      final isOwnerNotice =
+          ownerTypes.contains(rawType) || isOwnerCancel;
+
       return Notice(
         id: r['id'].toString(),
-        audience: r['tenant_id'] != null
-            ? NoticeAudience.owner
-            : NoticeAudience.player,
-        type: _parseNoticeType(r['type']?.toString()),
+        audience: isOwnerNotice ? NoticeAudience.owner : NoticeAudience.player,
+        type: _parseNoticeType(rawType),
         title: (r['title'] ?? 'Notification').toString(),
         body: (r['body'] ?? '').toString(),
         at: _parseEpochMs(r['created_at']),
@@ -2406,6 +2525,53 @@ class SupabaseMarketplaceRepository {
     }
   }
 
+  /// Fetches fresh booking date/time + pitch name + player name for an incoming
+  /// voice call so the calling modal always displays the exact real match time.
+  Future<
+      ({
+        String pitchName,
+        String playerName,
+        String date,
+        String time,
+        int duration,
+      })?> fetchBookingMetaForCall(String bookingId) async {
+    if (bookingId.trim().isEmpty) return null;
+    try {
+      final row = await _client
+          .from('bookings')
+          .select(
+            'id, pitch_id, player_id, guest_name, start_at, end_at, pitches(name)',
+          )
+          .eq('id', bookingId)
+          .maybeSingle();
+      if (row == null) return null;
+      final start = DateTime.parse(row['start_at'].toString()).toLocal();
+      final end = DateTime.parse(row['end_at'].toString()).toLocal();
+      final dur = end.difference(start).inMinutes.clamp(30, 360);
+      final pitchMap = row['pitches'] is Map ? row['pitches'] as Map : const {};
+      final pitchName = (pitchMap['name'] ?? 'SIR TL3B Pitch').toString();
+      var playerName = (row['guest_name'] ?? '').toString().trim();
+      final playerId = (row['player_id'] ?? '').toString();
+      if (playerName.isEmpty && playerId.isNotEmpty) {
+        final prof = await _client
+            .from('profiles')
+            .select('display_name')
+            .eq('id', playerId)
+            .maybeSingle();
+        playerName = (prof?['display_name'] ?? 'Player').toString().trim();
+      }
+      return (
+        pitchName: pitchName,
+        playerName: playerName.isEmpty ? 'Player' : playerName,
+        date: _fmtDateKey(start),
+        time: _fmtTimeKey(start),
+        duration: dur,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<List<Map<String, dynamic>>> fetchCallSignals(String callId) async {
     try {
       final rows = await _client
@@ -2887,7 +3053,14 @@ class SupabaseMarketplaceRepository {
     final end = DateTime.parse(r['end_at'].toString()).toLocal();
     final mins = end.difference(start).inMinutes.clamp(30, 360);
     final id = r['id'].toString();
-    final status = _parseBookingStatus(r['status']?.toString());
+    var status = _parseBookingStatus(r['status']?.toString());
+    // Automatically treat any past pending/confirmed/checked-in match as expired.
+    if ((status == BookingStatus.pending ||
+            status == BookingStatus.confirmed ||
+            status == BookingStatus.checkedIn) &&
+        !end.isAfter(DateTime.now())) {
+      status = BookingStatus.expired;
+    }
     final created = _parseEpochMs(r['created_at']);
     return Booking(
       id: id,
@@ -2969,6 +3142,7 @@ class SupabaseMarketplaceRepository {
         'cancelled' => BookingStatus.cancelled,
         'rejected' => BookingStatus.rejected,
         'no_show' => BookingStatus.noShow,
+        'expired' => BookingStatus.expired,
         _ => BookingStatus.pending,
       };
 

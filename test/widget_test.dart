@@ -5,6 +5,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:sirtl3b_app/core/auth/clerk_auth_service.dart';
 import 'package:sirtl3b_app/core/env/env.dart';
 import 'package:sirtl3b_app/core/theme/app_theme.dart';
+import 'package:sirtl3b_app/core/utils/format.dart';
 import 'package:sirtl3b_app/data/models.dart';
 import 'package:sirtl3b_app/features/player/player_app.dart';
 import 'package:sirtl3b_app/features/player/player_gate.dart';
@@ -525,5 +526,45 @@ void main() {
     expect(find.text('Yassine Kettani'), findsNothing);
     expect(find.text('Salma Ait Lahcen'), findsNothing);
     expect(find.text('0 players'), findsOneWidget);
+  });
+
+  test(
+      '2h booking at 15:00 marks both 15:00 and 16:00 busy, leaves 17:00 free, and sums hour-by-hour prices',
+      () {
+    Env.loadForTest();
+    final store = AppStore(useMockData: true);
+    final tomorrow = dayKey(1);
+    final p = store.pitchById('p1');
+
+    // Before booking: 15:00, 16:00, and 17:00 are available
+    expect(store.slotState('p1', tomorrow, '15:00'), equals(SlotState.available));
+    expect(store.slotState('p1', tomorrow, '16:00'), equals(SlotState.available));
+    expect(store.slotState('p1', tomorrow, '17:00'), equals(SlotState.available));
+    expect(store.canBook('p1', tomorrow, '15:00', 120), isTrue);
+
+    // Price calculation sums both hours individually (including across peak transitions)
+    final expected2h =
+        hourlyPrice(p, tomorrow, '15:00') + hourlyPrice(p, tomorrow, '16:00');
+    expect(bookingTotalPrice(p, tomorrow, '15:00', 120), equals(expected2h));
+
+    // Create a 2h (120 min) booking at 15:00
+    store.createBooking(
+      pitchId: 'p1',
+      date: tomorrow,
+      time: '15:00',
+      duration: 120,
+      price: expected2h,
+      name: 'Mostafa',
+    );
+
+    // Both 15:00 AND 16:00 are now busy; 17:00 is the next available hour!
+    expect(store.slotState('p1', tomorrow, '15:00'), isNot(SlotState.available));
+    expect(store.slotState('p1', tomorrow, '16:00'), isNot(SlotState.available));
+    expect(store.slotState('p1', tomorrow, '17:00'), equals(SlotState.available));
+    // Booking 2h starting at 14:00 is blocked because 15:00 is busy
+    expect(store.canBook('p1', tomorrow, '14:00', 120), isFalse);
+    // Booking 1h at 14:00 or 2h at 17:00 still works
+    expect(store.canBook('p1', tomorrow, '14:00', 60), isTrue);
+    expect(store.canBook('p1', tomorrow, '17:00', 120), isTrue);
   });
 }

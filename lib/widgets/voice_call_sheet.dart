@@ -56,6 +56,13 @@ class _VoiceCallModalState extends State<_VoiceCallModal> {
     return '$m:$s';
   }
 
+  String _formatCurrentClock() {
+    final now = DateTime.now();
+    final hh = now.hour.toString().padLeft(2, '0');
+    final mm = now.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = context.watch<AppStore>();
@@ -70,9 +77,11 @@ class _VoiceCallModalState extends State<_VoiceCallModal> {
     }
     if (call == null) return const SizedBox(height: 120);
 
+    final nowClock = _formatCurrentClock();
     final statusLabel = switch (call.status) {
-      BookingCallStatus.ringing =>
-        call.isIncoming ? 'Incoming voice call…' : 'Calling over WebRTC…',
+      BookingCallStatus.ringing => call.isIncoming
+          ? 'Incoming voice call · $nowClock'
+          : 'Calling… · $nowClock',
       BookingCallStatus.accepted =>
         'Connected · ${_formatDuration(call.answeredAt ?? call.startedAt)}',
       BookingCallStatus.rejected => 'Call declined',
@@ -115,7 +124,7 @@ class _VoiceCallModalState extends State<_VoiceCallModal> {
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
-                      '${call.pitchName} · ${call.bookingLabel}',
+                      'Match · ${call.pitchName} (${call.bookingLabel})',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(

@@ -550,9 +550,11 @@ class AppStore extends ChangeNotifier {
         for (final p in marketPitches) p.id: p,
       };
 
-      // 2. Player bookings, reliability & notifications.
+      // 2. Auto-expire any past pending/confirmed/checked-in bookings, then load
+      // player bookings, reliability & notifications.
       final mergedBookings = <String, Booking>{};
       if (ctx != null) {
+        await repo.expirePastBookings();
         final playerBookings = await repo.fetchPlayerBookings(
           profileId: ctx.profileId,
           playerName: ctx.displayName,
@@ -565,7 +567,12 @@ class AppStore extends ChangeNotifier {
           ctx.profileId,
           playerName: ctx.displayName,
         );
-        final fetchedNotices = await repo.fetchNotifications(ctx.profileId);
+        final memberTenantIds =
+            ctx.workspaces.map((w) => w.tenantId).toSet();
+        final fetchedNotices = await repo.fetchNotifications(
+          ctx.profileId,
+          memberTenantIds: memberTenantIds,
+        );
         if (!_noticesSeeded) {
           for (final n in fetchedNotices) {
             _seenNoticeIds.add(n.id);
@@ -574,6 +581,10 @@ class AppStore extends ChangeNotifier {
         } else {
           for (final n in fetchedNotices) {
             if (_seenNoticeIds.add(n.id) && !n.read) {
+              final snippet = n.body.trim().isNotEmpty
+                  ? '${n.title} · ${n.body.trim()}'
+                  : n.title;
+              toast(snippet, ToastTone.info);
               unawaited(
                 LocalNotificationService.instance.showGeneralNotification(
                   uniqueId: n.id,
@@ -991,12 +1002,17 @@ class AppStore extends ChangeNotifier {
 
   SlotState slotState(String pitchId, String date, String time,
       {String? ignoreId}) {
+    final slotStart = _slotDateTime(date, time);
+    final slotEnd = slotStart.add(const Duration(hours: 1));
     for (final x in _bookings) {
-      if (x.id != ignoreId &&
-          x.pitchId == pitchId &&
-          x.date == date &&
-          x.time == time &&
-          _activeStatuses.contains(x.status)) {
+      if (x.id == ignoreId ||
+          x.pitchId != pitchId ||
+          !_activeStatuses.contains(x.status)) {
+        continue;
+      }
+      final bStart = _slotDateTime(x.date, x.time);
+      final bEnd = bStart.add(Duration(minutes: x.duration.clamp(60, 720)));
+      if (slotStart.isBefore(bEnd) && slotEnd.isAfter(bStart)) {
         return x.status == BookingStatus.pending
             ? SlotState.pending
             : SlotState.booked;
@@ -1014,16 +1030,53 @@ class AppStore extends ChangeNotifier {
   }
 
   bool canBook(String pitchId, String date, String time, int duration) {
-    final list = slotsFor(pitchId, date);
-    final idx = list.indexOf(time);
-    if (idx < 0) return false;
-    final steps = (duration / 60).ceil();
+    final steps = (duration / 60).ceil().clamp(1, 12);
+    var curDate = date;
+    var curHour = hourOf(time);
     for (var i = 0; i < steps; i++) {
-      if (idx + i >= list.length) return false;
-      final t = list[idx + i];
-      if (slotState(pitchId, date, t) != SlotState.available) return false;
+      final t = '${curHour.toString().padLeft(2, '0')}:00';
+      if (slotState(pitchId, curDate, t) != SlotState.available) {
+        return false;
+      }
+      curHour += 1;
+      if (curHour >= 24) {
+        curHour = 0;
+        curDate = addDays(curDate, 1);
+      }
     }
     return true;
+  }
+
+  final Set<String> _loadingReviewPitchIds = <String>{};
+
+  bool isReviewsLoading(String pitchId) =>
+      _loadingReviewPitchIds.contains(pitchId);
+
+  /// Fetches real verified player reviews for a pitch from Supabase (`get_pitch_reviews`
+  /// RPC + table fallback) and merges them into `_reviews`.
+  Future<List<Review>> loadReviewsForPitch(
+    String pitchId, {
+    bool forceRefresh = false,
+  }) async {
+    if (_useMockData || _repo == null || pitchId.trim().isEmpty) {
+      return _reviews.where((r) => r.pitchId == pitchId && !r.flagged).toList();
+    }
+    if (!forceRefresh && _loadingReviewPitchIds.contains(pitchId)) {
+      return _reviews.where((r) => r.pitchId == pitchId && !r.flagged).toList();
+    }
+    _loadingReviewPitchIds.add(pitchId);
+    notifyListeners();
+    try {
+      final fetched = await _repo!.fetchPitchReviews(pitchId);
+      final others = _reviews.where((r) => r.pitchId != pitchId).toList();
+      _reviews = [...fetched, ...others];
+      return fetched;
+    } catch (_) {
+      return _reviews.where((r) => r.pitchId == pitchId && !r.flagged).toList();
+    } finally {
+      _loadingReviewPitchIds.remove(pitchId);
+      notifyListeners();
+    }
   }
 
   int availableCount(String pitchId, [String? date]) {
@@ -1117,6 +1170,19 @@ class AppStore extends ChangeNotifier {
     // Always prepare an arrival QR + PIN pass for the booking (fetched from
     // Supabase when confirmed, or issued locally so the player sees their pass).
     await loadPassForBooking(id);
+    if (p.tenantId.isNotEmpty) {
+      unawaited(
+        _repo!.triggerRemotePush(
+          tenantId: p.tenantId,
+          title: status == BookingStatus.confirmed
+              ? 'New confirmed booking'
+              : 'New booking request',
+          body: '$name booked ${p.name} · ${relDay(date)} at $time.',
+          type: 'booking_requested',
+          bookingId: id,
+        ),
+      );
+    }
     _log('player', '$name requested ${p.name} · ${relDay(date)} $time');
     notifyListeners();
     return b;
@@ -1186,6 +1252,7 @@ class AppStore extends ChangeNotifier {
     BookingStatus.completed: 'Match completed · Paid at venue',
     BookingStatus.noShow: 'Marked as no-show',
     BookingStatus.cancelled: 'Cancelled',
+    BookingStatus.expired: 'Expired · Match time passed',
   };
 
   void setStatus(String id, BookingStatus status, [Role actor = Role.owner]) {
@@ -1337,16 +1404,89 @@ class AppStore extends ChangeNotifier {
           switch (status) {
             case BookingStatus.confirmed:
               await repo.confirmBooking(id);
+              unawaited(
+                repo.triggerRemotePush(
+                  recipientUserId: b.customer.id,
+                  title: 'Booking confirmed · QR pass ready',
+                  body:
+                      '${p.name} confirmed your match · ${relDay(b.date)} at ${b.time}.',
+                  type: 'booking_confirmed',
+                  bookingId: id,
+                ),
+              );
             case BookingStatus.rejected:
               await repo.rejectBooking(id);
+              unawaited(
+                repo.triggerRemotePush(
+                  recipientUserId: b.customer.id,
+                  title: 'Booking declined',
+                  body:
+                      '${p.name} could not accept ${relDay(b.date)} at ${b.time}.',
+                  type: 'booking_rejected',
+                  bookingId: id,
+                ),
+              );
             case BookingStatus.cancelled:
               await repo.cancelBooking(id);
+              if (actor == Role.player) {
+                unawaited(
+                  repo.triggerRemotePush(
+                    tenantId: p.tenantId,
+                    title: 'Booking cancelled',
+                    body:
+                        '${b.customer.name} cancelled ${p.name} · ${relDay(b.date)} ${b.time}.',
+                    type: 'booking_cancelled',
+                    bookingId: id,
+                  ),
+                );
+              } else {
+                unawaited(
+                  repo.triggerRemotePush(
+                    recipientUserId: b.customer.id,
+                    title: 'Booking cancelled by venue',
+                    body:
+                        '${p.name} cancelled ${relDay(b.date)} at ${b.time}.',
+                    type: 'booking_cancelled',
+                    bookingId: id,
+                  ),
+                );
+              }
             case BookingStatus.completed:
               await repo.completeBooking(id, cashAmount: b.price.toDouble());
+              unawaited(
+                repo.triggerRemotePush(
+                  recipientUserId: b.customer.id,
+                  title: 'Match completed · Rate ${p.name}',
+                  body: 'Thanks for playing! Leave a quick review in SIR TL3B.',
+                  type: 'review_reminder',
+                  bookingId: id,
+                ),
+              );
             case BookingStatus.checkedIn:
               await repo.recordAttendance(bookingId: id, status: 'checked_in');
+              unawaited(
+                repo.triggerRemotePush(
+                  recipientUserId: b.customer.id,
+                  title: 'Checked in at ${p.name}',
+                  body: 'Your arrival was recorded at reception. Enjoy your match!',
+                  type: 'booking_checked_in',
+                  bookingId: id,
+                ),
+              );
             case BookingStatus.noShow:
               await repo.recordAttendance(bookingId: id, status: 'no_show');
+              unawaited(
+                repo.triggerRemotePush(
+                  recipientUserId: b.customer.id,
+                  title: 'Marked as no-show',
+                  body:
+                      '${p.name} marked ${relDay(b.date)} ${b.time} as no-show.',
+                  type: 'booking_no_show_recorded',
+                  bookingId: id,
+                ),
+              );
+            case BookingStatus.expired:
+              await repo.expirePastBookings();
             case BookingStatus.pending:
               break;
           }
@@ -1513,6 +1653,17 @@ class AppStore extends ChangeNotifier {
             rating: rating,
             comment: text,
           );
+          if (p.tenantId.isNotEmpty) {
+            unawaited(
+              repo.triggerRemotePush(
+                tenantId: p.tenantId,
+                title: 'New $rating★ review',
+                body: '${_profile.name} reviewed ${p.name}.',
+                type: 'new_review',
+                bookingId: bookingId,
+              ),
+            );
+          }
         } catch (e) {
           toast('Review sync error: $e', ToastTone.error);
         }
@@ -1848,8 +1999,15 @@ class AppStore extends ChangeNotifier {
   }
 
   void markRead(NoticeAudience audience) {
+    final isPlayerOnly =
+        !canAccessRole(Role.owner) && !canAccessRole(Role.staff);
     _notices = _notices
-        .map((n) => n.audience == audience ? n.copyWith(read: true) : n)
+        .map(
+          (n) => (n.audience == audience ||
+                  (audience == NoticeAudience.player && isPlayerOnly))
+              ? n.copyWith(read: true)
+              : n,
+        )
         .toList();
     notifyListeners();
     if (!_useMockData && _repo != null && _profile.id.isNotEmpty) {
@@ -2345,6 +2503,15 @@ class AppStore extends ChangeNotifier {
           body: body,
           bookingId: bookingId,
         );
+        unawaited(
+          _repo!.triggerRemotePush(
+            recipientUserId: recipientId,
+            title: title,
+            body: body,
+            type: 'booking_reminder',
+            bookingId: bookingId,
+          ),
+        );
         toast('Notification sent to $recipientName');
         return;
       } catch (e) {
@@ -2833,11 +3000,15 @@ class AppStore extends ChangeNotifier {
       );
     }
 
-    final pitch = maybePitchById(booking.pitchId);
+    final latestBooking =
+        _bookings.where((x) => x.id == booking.id).firstOrNull ?? booking;
+    final pitch = maybePitchById(latestBooking.pitchId);
     final pitchName = pitch?.name ?? 'Football Pitch';
     final peerName =
-        actor == Role.player ? pitchName : booking.customer.name;
-    final label = '${relDay(booking.date)} · ${booking.time}';
+        actor == Role.player ? pitchName : latestBooking.customer.name;
+    final slotRange =
+        '${latestBooking.time}–${endTime(latestBooking.time, latestBooking.duration)}';
+    final label = '${relDay(latestBooking.date)} · $slotRange';
 
     String callId = newId('call');
     String callerId = _profile.id;
@@ -2978,7 +3149,7 @@ class AppStore extends ChangeNotifier {
         : (pitch?.name ?? 'Pitch Owner');
     final pitchName = pitch?.name ?? 'SIR TL3B Pitch';
     final label = booking != null
-        ? '${relDay(booking.date)} · ${booking.time}'
+        ? '${relDay(booking.date)} · ${booking.time}–${endTime(booking.time, booking.duration)}'
         : 'Booking voice call';
 
     _activeCall = BookingCallSession(
@@ -2995,6 +3166,37 @@ class AppStore extends ChangeNotifier {
       isIncoming: true,
       startedAt: DateTime.now(),
     );
+    // Hydrate exact booking time & caller/pitch name from Supabase if missing locally.
+    if (!_useMockData && _repo != null && bookingId.isNotEmpty) {
+      unawaited(() async {
+        final meta = await _repo!.fetchBookingMetaForCall(bookingId);
+        final cur = _activeCall;
+        if (meta == null || cur == null || cur.id != callId) return;
+        final freshLabel =
+            '${relDay(meta.date)} · ${meta.time}–${endTime(meta.time, meta.duration)}';
+        final freshPeer = callerRole == 'player'
+            ? meta.playerName
+            : meta.pitchName;
+        _activeCall = BookingCallSession(
+          id: cur.id,
+          bookingId: cur.bookingId,
+          tenantId: cur.tenantId,
+          callerId: cur.callerId,
+          calleeId: cur.calleeId,
+          callerRole: cur.callerRole,
+          peerName: freshPeer,
+          pitchName: meta.pitchName,
+          bookingLabel: freshLabel,
+          status: cur.status,
+          isIncoming: cur.isIncoming,
+          muted: cur.muted,
+          startedAt: cur.startedAt,
+          answeredAt: cur.answeredAt,
+          connectionState: cur.connectionState,
+        );
+        notifyListeners();
+      }());
+    }
     unawaited(
       LocalNotificationService.instance.showIncomingCallNotification(
         callId: callId,
@@ -3624,15 +3826,29 @@ class AppStore extends ChangeNotifier {
         final matchedBooking = _bookings
             .where((x) => x.id == verifiedBookingId)
             .firstOrNull;
+        final matchedPitch = matchedBooking != null
+            ? maybePitchById(matchedBooking.pitchId)
+            : null;
+        if (matchedBooking != null &&
+            matchedBooking.customer.id.contains('-')) {
+          unawaited(
+            _repo!.triggerRemotePush(
+              recipientUserId: matchedBooking.customer.id,
+              title: 'Checked in at ${matchedPitch?.name ?? 'the venue'}',
+              body:
+                  'Your arrival was verified via QR/PIN. Enjoy your match!',
+              type: 'booking_checked_in',
+              bookingId: matchedBooking.id,
+            ),
+          );
+        }
         toast('Arrival verified · player checked in');
         return QrPinVerifyOutcome(
           isVerified: true,
           result: VerificationAttemptResult.success,
           message: msg,
           booking: matchedBooking,
-          pitch: matchedBooking != null
-              ? maybePitchById(matchedBooking.pitchId)
-              : null,
+          pitch: matchedPitch,
         );
       }
 
